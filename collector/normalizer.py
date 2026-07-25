@@ -72,12 +72,18 @@ class StateNormalizer:
         elif topic == "ExtrapolatedClock" and isinstance(payload, dict):
             self.state["session"]["remaining"] = payload.get("Remaining")
         elif topic == "WeatherData" and isinstance(payload, dict):
-            self.state["weather"].update(
-                air_temp=payload.get("AirTemp"),
-                track_temp=payload.get("TrackTemp"),
-                rainfall=payload.get("Rainfall"),
-                humidity=payload.get("Humidity"),
-            )
+            weather_fields = {
+                "AirTemp": "air_temp",
+                "TrackTemp": "track_temp",
+                "Rainfall": "rainfall",
+                "Humidity": "humidity",
+                "Pressure": "pressure",
+                "WindSpeed": "wind_speed",
+                "WindDirection": "wind_direction",
+            }
+            for source_key, state_key in weather_fields.items():
+                if source_key in payload:
+                    self.state["weather"][state_key] = payload[source_key]
         elif topic == "DriverList" and isinstance(payload, dict):
             for number, driver in payload.items():
                 if isinstance(driver, dict):
@@ -101,6 +107,11 @@ class StateNormalizer:
                     "BestLapTime": "best_lap",
                     "Retired": "retired",
                     "InPit": "in_pit",
+                    "PitOut": "pit_out",
+                    "Stopped": "stopped",
+                    "NumberOfLaps": "laps",
+                    "NumberOfPitStops": "pit_stops",
+                    "Line": "line",
                 }
                 for source_key, state_key in timing_fields.items():
                     if source_key in timing:
@@ -108,6 +119,8 @@ class StateNormalizer:
                 progress = self._microsector_progress(timing)
                 if progress is not None:
                     current["progress"] = progress
+                if "Sectors" in timing:
+                    self._merge_sectors(current, timing["Sectors"])
         elif topic == "TimingAppData" and isinstance(payload, dict):
             for number, timing in (payload.get("Lines") or {}).items():
                 if not isinstance(timing, dict):
@@ -132,6 +145,8 @@ class StateNormalizer:
                 age = stint.get("TotalLaps") or stint.get("LapNumber")
                 if age is not None:
                     current["tyre_age"] = age
+                if "New" in stint:
+                    current["tyre_new"] = str(stint["New"]).lower() == "true"
         elif topic == "RaceControlMessages" and isinstance(payload, dict):
             messages = payload.get("Messages") or {}
             values = messages.values() if isinstance(messages, dict) else messages
@@ -139,12 +154,24 @@ class StateNormalizer:
                 if isinstance(message, dict):
                     self.state["race_control"].append(
                         {
-                            "timestamp": timestamp,
+                            "timestamp": (
+                                message.get("Utc")
+                                or message.get("Time")
+                                or timestamp
+                            ),
                             "category": message.get("Category"),
                             "message": message.get("Message"),
                         }
                     )
-            self.state["race_control"] = self.state["race_control"][-20:]
+            deduplicated: list[dict[str, Any]] = []
+            seen: set[tuple[Any, Any]] = set()
+            for item in reversed(self.state["race_control"]):
+                key = (item.get("timestamp"), item.get("message"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                deduplicated.append(item)
+            self.state["race_control"] = list(reversed(deduplicated[:20]))
 
     @staticmethod
     def _value(value: Any) -> Any:
@@ -183,6 +210,63 @@ class StateNormalizer:
         if not candidates:
             return None
         return round((max(candidates) + 1) / sum(sector_sizes), 4)
+
+    @staticmethod
+    def _merge_sectors(driver: dict[str, Any], update: Any) -> None:
+        """Merge full and partial public sector/mini-sector updates."""
+        sector_sizes = (7, 9, 6)
+        sectors = driver.setdefault(
+            "sectors",
+            [
+                {
+                    "value": None,
+                    "status": 0,
+                    "overall_fastest": False,
+                    "personal_fastest": False,
+                    "segments": [0] * size,
+                }
+                for size in sector_sizes
+            ],
+        )
+        if not isinstance(update, (dict, list)):
+            return
+        items = enumerate(update) if isinstance(update, list) else update.items()
+        for sector_key, sector_update in items:
+            if not isinstance(sector_update, dict):
+                continue
+            try:
+                sector_index = int(sector_key)
+            except (TypeError, ValueError):
+                continue
+            if sector_index < 0 or sector_index >= len(sector_sizes):
+                continue
+            sector = sectors[sector_index]
+            field_map = {
+                "Value": "value",
+                "Status": "status",
+                "OverallFastest": "overall_fastest",
+                "PersonalFastest": "personal_fastest",
+            }
+            for source_key, state_key in field_map.items():
+                if source_key in sector_update:
+                    sector[state_key] = sector_update[source_key]
+            segments_update = sector_update.get("Segments")
+            if not isinstance(segments_update, (dict, list)):
+                continue
+            segment_items = (
+                enumerate(segments_update)
+                if isinstance(segments_update, list)
+                else segments_update.items()
+            )
+            for segment_key, segment_update in segment_items:
+                if not isinstance(segment_update, dict) or "Status" not in segment_update:
+                    continue
+                try:
+                    segment_index = int(segment_key)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= segment_index < sector_sizes[sector_index]:
+                    sector["segments"][segment_index] = segment_update["Status"]
 
     def snapshot(self) -> dict[str, Any]:
         return deepcopy(self.state)

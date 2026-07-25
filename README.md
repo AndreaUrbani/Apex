@@ -1,18 +1,22 @@
 # Apex Live
 
-A local-first, spoiler-safe Formula racing dashboard. It records the live timing feed immediately, normalizes the useful race state, and applies one shared broadcast delay before anything is shown.
+A local-first Formula racing timing wall for the Hungarian Grand Prix. The
+current MVP deliberately does one job: turn Formula 1's public live timing feed
+into a readable leaderboard with gaps, lap times, tyres, pit state, all three
+sectors, every public mini-sector, weather, and Race Control messages.
 
 > Unofficial fan project. Not affiliated with Formula 1, the FIA, teams, broadcasters, or timing-data providers.
 
-## MVP status
+## Race-ready MVP
 
 - Local SignalR Core collector
 - Immutable compressed raw recorder
-- Normalized session, lap, driver timing, track status, and race-control state
-- Five-minute in-memory delay buffer
+- Normalized leaderboard, gap, interval, last/best lap, tyres, pit stops
+- Three sectors and the full 7 + 9 + 6 public mini-sector status bars
+- Weather and Race Control
 - FastAPI health, state, and WebSocket endpoints
-- Technical dashboard with automatic demo fallback
-- Broadcast Sync controls from 0–120 seconds
+- Real-data-only UI with explicit offline/waiting states
+- Repeatable replay using the same parser and UI as race day
 
 ## Live data source
 
@@ -22,8 +26,13 @@ timing, classification, session, weather, tyre, and race-control topics without
 an account.
 
 Car telemetry and GPS/track coordinates are not part of the anonymous public
-topic set. The dashboard must not present synthetic coordinates as live data.
-Static Formula 1 session archives remain useful for parser and replay tests.
+topic set, so the map is parked. The dashboard never presents synthetic timing
+or coordinates as live data.
+
+The product and visual benchmark is
+[`slowlydev/f1-dash`](https://github.com/slowlydev/f1-dash). Apex Live uses its
+timing-wall clarity as inspiration while keeping an independent implementation
+and collector.
 
 ## Local development
 
@@ -41,16 +50,24 @@ Local API: `http://127.0.0.1:8000/health`
 
 Recordings are written under `recordings/` and excluded from Git.
 
-## Repeatable test
+## Pre-race source test
+
+This command negotiates a fresh anonymous SignalR Core connection, opens the
+WebSocket, subscribes to every required topic, and validates the initial real
+snapshot:
+
+```bash
+./scripts/check-live-source.py
+```
+
+A successful result has `"ok": true`, transport `signalrcore`, the latest
+session/meeting names, driver counts, and all six required topics.
+
+## Repeatable end-to-end test
 
 Run `./scripts/start-test.sh` to replay the newest non-empty local recording.
 The same collector, normalizer, delay buffer, API, and dashboard paths are used,
 so the test exercises the product without depending on an active F1 session.
 
-Use **VAI LIVE** to inspect the immediate replay. Set a delay and verify that
-the dashboard first shows **BUILDING SPOILER-SAFE BUFFER**, then switches all
-timing widgets together once enough history is available.
-
-## Safety rule
-
-The recorder always receives the immediate live feed. Broadcast delay only affects playback. Track position, classification, tyres, race control, flags, and telemetry must all use the same playback clock so the dashboard cannot reveal an event early.
+Replay mode is clearly marked `LOCAL REPLAY`. Race-day mode is marked
+`F1 API LIVE`; neither mode can silently fall back to demo drivers.

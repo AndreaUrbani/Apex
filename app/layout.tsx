@@ -12,21 +12,28 @@ export async function generateMetadata(): Promise<Metadata> {
     metadataBase,
     title: "Apex Live — Formula Racing Dashboard",
     description:
-      "A local-first, spoiler-safe live timing dashboard for Formula racing.",
+      "A real-data Formula racing timing wall with leaderboard, gaps, sectors, weather, and Race Control.",
     icons: {
       icon: "/favicon.svg",
       shortcut: "/favicon.svg",
     },
     openGraph: {
       title: "Apex Live",
-      description: "Spoiler-safe race timing, synchronized with your broadcast.",
-      images: [{ url: "/og.png", width: 1744, height: 912, alt: "Apex Live dashboard" }],
+      description: "Real-data race timing focused on the essentials.",
+      images: [
+        {
+          url: "/og-timing-wall.png",
+          width: 1672,
+          height: 941,
+          alt: "Apex Live timing wall",
+        },
+      ],
     },
     twitter: {
       card: "summary_large_image",
       title: "Apex Live",
-      description: "Spoiler-safe race timing, synchronized with your broadcast.",
-      images: ["/og.png"],
+      description: "Real-data race timing focused on the essentials.",
+      images: ["/og-timing-wall.png"],
     },
   };
 }

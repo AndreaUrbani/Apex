@@ -56,6 +56,96 @@ def test_normalizer_merges_partial_timing_updates():
     assert state["session"]["lap"] == 24
     assert state["drivers"]["4"]["position"] == "1"
     assert state["drivers"]["4"]["gap"] == "LEADER"
+    assert state["drivers"]["4"]["sectors"][0]["value"] == "31.100"
+
+
+def test_normalizer_preserves_full_microsectors_across_partial_updates():
+    normalizer = StateNormalizer()
+    normalizer.apply(
+        {
+            "R": {
+                "TimingData": {
+                    "Lines": {
+                        "4": {
+                            "Sectors": [
+                                {
+                                    "Value": "28.221",
+                                    "PersonalFastest": True,
+                                    "Segments": [
+                                        {"Status": 2048},
+                                        {"Status": 2049},
+                                        {"Status": 0},
+                                    ],
+                                },
+                                {"Segments": [{"Status": 2064}]},
+                                {},
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+    )
+    normalizer.apply(
+        {
+            "M": [
+                {
+                    "A": [
+                        "TimingData",
+                        {
+                            "Lines": {
+                                "4": {
+                                    "Sectors": {
+                                        "0": {
+                                            "Segments": {"2": {"Status": 2048}}
+                                        },
+                                        "1": {
+                                            "Value": "28.834",
+                                            "OverallFastest": True,
+                                        },
+                                    }
+                                }
+                            }
+                        },
+                    ]
+                }
+            ]
+        }
+    )
+
+    sectors = normalizer.snapshot()["drivers"]["4"]["sectors"]
+    assert sectors[0]["value"] == "28.221"
+    assert sectors[0]["personal_fastest"] is True
+    assert sectors[0]["segments"][:3] == [2048, 2049, 2048]
+    assert sectors[1]["value"] == "28.834"
+    assert sectors[1]["overall_fastest"] is True
+    assert sectors[1]["segments"][0] == 2064
+    assert len(sectors[0]["segments"]) == 7
+    assert len(sectors[1]["segments"]) == 9
+    assert len(sectors[2]["segments"]) == 6
+
+
+def test_weather_updates_are_merged_instead_of_erased():
+    normalizer = StateNormalizer()
+    normalizer.apply(
+        {
+            "R": {
+                "WeatherData": {
+                    "AirTemp": "24.0",
+                    "TrackTemp": "53.0",
+                    "Pressure": "986.0",
+                }
+            }
+        }
+    )
+    normalizer.apply({"M": [{"A": ["WeatherData", {"Humidity": "29.2"}]}]})
+
+    assert normalizer.snapshot()["weather"] == {
+        "air_temp": "24.0",
+        "track_temp": "53.0",
+        "pressure": "986.0",
+        "humidity": "29.2",
+    }
 
 
 def test_raw_recorder_writes_gzipped_ndjson(tmp_path):

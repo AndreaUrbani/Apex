@@ -2,304 +2,457 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
-type Driver = {
-  number: string;
-  code: string;
-  team: string;
-  teamColor: string;
-  gap: string;
-  interval: string;
-  lastLap: string;
-  bestLap: string;
-  tyre: "S" | "M" | "H";
-  tyreAge: number;
-  progress?: number;
-  position?: number;
+type Sector = {
+  value?: string | null;
+  status?: number;
+  overall_fastest?: boolean;
+  personal_fastest?: boolean;
+  segments?: number[];
+};
+
+type ApiDriver = {
+  number?: string;
+  code?: string;
+  team?: string;
+  team_color?: string;
+  gap?: string | null;
+  interval?: string | null;
+  position?: string | number | null;
+  last_lap?: string | null;
+  best_lap?: string | null;
+  tyre?: string;
+  tyre_age?: string | number;
+  tyre_new?: boolean;
+  in_pit?: boolean;
+  pit_out?: boolean;
+  stopped?: boolean;
+  retired?: boolean;
+  laps?: string | number;
+  pit_stops?: string | number;
+  line?: string | number;
+  sectors?: Sector[];
 };
 
 type Snapshot = {
-  connection?: { status?: string; message_count?: number; last_update?: string };
+  connection?: {
+    status?: string;
+    message_count?: number;
+    last_update?: string;
+    last_error?: string | null;
+    source_thread_alive?: boolean;
+  };
   recorder?: { active?: boolean; file?: string };
-  session?: { name?: string; meeting?: string; location?: string; lap?: number; total_laps?: number; track_status?: string; remaining?: string };
-  weather?: { air_temp?: string; track_temp?: string; rainfall?: string; humidity?: string };
-  race_control?: Array<{ timestamp?: string; category?: string; message?: string }>;
-  playback?: { delay_seconds?: number; buffer_available_seconds?: number; ready?: boolean };
-  drivers?: Record<string, {
-    number?: string;
-    code?: string;
-    team?: string;
-    team_color?: string;
-    gap?: string | null;
-    interval?: string | null;
-    position?: string | number | null;
-    last_lap?: string | null;
-    best_lap?: string | null;
-    tyre?: "S" | "M" | "H";
-    tyre_age?: number;
-    progress?: number;
+  session?: {
+    name?: string;
+    meeting?: string;
+    location?: string;
+    lap?: number;
+    total_laps?: number;
+    track_status?: string;
+    remaining?: string;
+  };
+  weather?: {
+    air_temp?: string;
+    track_temp?: string;
+    rainfall?: string;
+    humidity?: string;
+    pressure?: string;
+    wind_speed?: string;
+    wind_direction?: string;
+  };
+  race_control?: Array<{
+    timestamp?: string;
+    category?: string;
+    message?: string;
   }>;
+  playback?: {
+    delay_seconds?: number;
+    buffer_available_seconds?: number;
+    ready?: boolean;
+  };
+  drivers?: Record<string, ApiDriver>;
 };
 
-const drivers: Driver[] = [
-  { number: "4", code: "NOR", team: "McLaren", teamColor: "#ff8700", gap: "LEADER", interval: "—", lastLap: "1:20.814", bestLap: "1:19.942", tyre: "M", tyreAge: 8, progress: 0.77 },
-  { number: "81", code: "PIA", team: "McLaren", teamColor: "#ff8700", gap: "+1.842", interval: "+1.842", lastLap: "1:20.992", bestLap: "1:20.104", tyre: "M", tyreAge: 8, progress: 0.73 },
-  { number: "16", code: "LEC", team: "Ferrari", teamColor: "#e80020", gap: "+4.201", interval: "+2.359", lastLap: "1:21.104", bestLap: "1:20.208", tyre: "H", tyreAge: 12, progress: 0.66 },
-  { number: "63", code: "RUS", team: "Mercedes", teamColor: "#27f4d2", gap: "+7.384", interval: "+3.183", lastLap: "1:21.220", bestLap: "1:20.087", tyre: "H", tyreAge: 12, progress: 0.59 },
-  { number: "1", code: "VER", team: "Red Bull", teamColor: "#3671c6", gap: "+8.902", interval: "+1.518", lastLap: "1:21.007", bestLap: "1:19.998", tyre: "S", tyreAge: 4, progress: 0.54 },
-  { number: "44", code: "HAM", team: "Ferrari", teamColor: "#e80020", gap: "+11.420", interval: "+2.518", lastLap: "1:21.338", bestLap: "1:20.432", tyre: "M", tyreAge: 9, progress: 0.47 },
-  { number: "12", code: "ANT", team: "Mercedes", teamColor: "#27f4d2", gap: "+13.006", interval: "+1.586", lastLap: "1:21.442", bestLap: "1:20.390", tyre: "M", tyreAge: 9, progress: 0.41 },
-  { number: "14", code: "ALO", team: "Aston Martin", teamColor: "#229971", gap: "+16.774", interval: "+3.768", lastLap: "1:21.609", bestLap: "1:20.712", tyre: "H", tyreAge: 14, progress: 0.35 },
-  { number: "87", code: "BEA", team: "Haas", teamColor: "#b6babd", gap: "+18.120", interval: "+1.346", lastLap: "1:21.710", bestLap: "1:20.941", tyre: "M", tyreAge: 10, progress: 0.28 },
-  { number: "10", code: "GAS", team: "Alpine", teamColor: "#00a1e8", gap: "+21.445", interval: "+3.325", lastLap: "1:21.982", bestLap: "1:21.020", tyre: "H", tyreAge: 15, progress: 0.2 },
-];
+const SOCKET_URL = "ws://127.0.0.1:8000/ws";
+const SECTOR_SIZES = [7, 9, 6];
 
-const trackPoints = [
-  [73, 79], [64, 84], [52, 86], [39, 84], [28, 77], [22, 67], [20, 55], [25, 44],
-  [34, 38], [43, 37], [50, 31], [50, 22], [57, 15], [68, 14], [78, 20], [83, 30],
-  [82, 41], [76, 48], [72, 57], [76, 67],
-];
+function numeric(value: unknown, fallback = 999) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
 
-const tyreClass = { S: "soft", M: "medium", H: "hard" };
+function text(value: unknown, fallback = "—") {
+  if (value === null || value === undefined || value === "") return fallback;
+  return String(value);
+}
 
-function pointFor(progress: number) {
-  const index = Math.floor((progress % 1) * trackPoints.length);
-  return trackPoints[index] ?? trackPoints[0];
+function clock(value?: string) {
+  if (!value) return "—";
+  const parsed = new Date(value);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toLocaleTimeString("it-IT", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  }
+  return value.slice(0, 8);
+}
+
+function compoundLabel(compound?: string) {
+  const value = (compound ?? "?").toUpperCase().slice(0, 1);
+  return ["S", "M", "H", "I", "W"].includes(value) ? value : "?";
+}
+
+function compoundClass(compound?: string) {
+  return {
+    S: "soft",
+    M: "medium",
+    H: "hard",
+    I: "intermediate",
+    W: "wet",
+  }[compoundLabel(compound)] ?? "unknown";
+}
+
+function segmentClass(status = 0) {
+  if (status === 2064) return "purple";
+  if (status === 2049) return "yellow";
+  if (status === 2048 || status === 2051) return "green";
+  if (status > 0) return "blue";
+  return "off";
+}
+
+function MiniSectors({
+  sector,
+  size,
+  label,
+}: {
+  sector?: Sector;
+  size: number;
+  label: string;
+}) {
+  const segments = Array.from(
+    { length: size },
+    (_, index) => sector?.segments?.[index] ?? 0,
+  );
+  const valueClass = sector?.overall_fastest
+    ? "purple"
+    : sector?.personal_fastest
+      ? "green"
+      : "";
+
+  return (
+    <div className="sector-cell" aria-label={`${label}: ${text(sector?.value)}`}>
+      <div className="mini-sector-strip" aria-hidden="true">
+        {segments.map((status, index) => (
+          <i key={index} className={segmentClass(status)} />
+        ))}
+      </div>
+      <b className={valueClass}>{text(sector?.value)}</b>
+    </div>
+  );
+}
+
+function WeatherItem({
+  label,
+  value,
+  suffix = "",
+}: {
+  label: string;
+  value?: string;
+  suffix?: string;
+}) {
+  return (
+    <div className="weather-item">
+      <span>{label}</span>
+      <b>{value ? `${value}${suffix}` : "—"}</b>
+    </div>
+  );
 }
 
 export default function Dashboard() {
-  const [delay, setDelay] = useState(30);
-  const [selected, setSelected] = useState("4");
-  const [syncOpen, setSyncOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [backend, setBackend] = useState<"connecting" | "live" | "demo">("connecting");
-  const [tick, setTick] = useState(0);
+  const [socketState, setSocketState] = useState<
+    "connecting" | "connected" | "offline"
+  >("connecting");
   const socketRef = useRef<WebSocket | null>(null);
-  const delayRef = useRef(delay);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setTick((value) => value + 1), 800);
-    return () => window.clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     let retry: number | undefined;
-    let socket: WebSocket | undefined;
+    let disposed = false;
+
     const connect = () => {
-      try {
-        socket = new WebSocket("ws://127.0.0.1:8000/ws");
-        socketRef.current = socket;
-        socket.onopen = () => {
-          setBackend("live");
-          socket?.send(JSON.stringify({ delay: delayRef.current }));
-        };
-        socket.onmessage = (event) => setSnapshot(JSON.parse(event.data));
-        socket.onerror = () => setBackend("demo");
-        socket.onclose = () => {
-          setBackend("demo");
-          retry = window.setTimeout(connect, 5000);
-        };
-      } catch {
-        setBackend("demo");
-      }
+      if (disposed) return;
+      setSocketState("connecting");
+      const socket = new WebSocket(SOCKET_URL);
+      socketRef.current = socket;
+
+      socket.onopen = () => {
+        setSocketState("connected");
+        socket.send(JSON.stringify({ delay: 0 }));
+      };
+      socket.onmessage = (event) => {
+        try {
+          setSnapshot(JSON.parse(event.data) as Snapshot);
+        } catch {
+          setSocketState("offline");
+        }
+      };
+      socket.onerror = () => setSocketState("offline");
+      socket.onclose = () => {
+        if (disposed) return;
+        setSocketState("offline");
+        retry = window.setTimeout(connect, 2000);
+      };
     };
+
     connect();
     return () => {
-      if (retry) window.clearTimeout(retry);
-      socket?.close();
-      socketRef.current = null;
+      disposed = true;
+      if (retry !== undefined) window.clearTimeout(retry);
+      socketRef.current?.close();
     };
   }, []);
 
-  useEffect(() => {
-    delayRef.current = delay;
-    if (socketRef.current?.readyState === WebSocket.OPEN) {
-      socketRef.current.send(JSON.stringify({ delay }));
-    }
-  }, [delay]);
-
-  const sourceStatus = snapshot?.connection?.status;
-  const replaying = sourceStatus === "replay";
-  const online = backend === "live" && (
-    sourceStatus === "live" || sourceStatus === "connected" || replaying
+  const drivers = useMemo(
+    () =>
+      Object.entries(snapshot?.drivers ?? {})
+        .map(([number, driver]) => ({ ...driver, number: driver.number ?? number }))
+        .sort(
+          (left, right) =>
+            numeric(left.position, numeric(left.line)) -
+            numeric(right.position, numeric(right.line)),
+        ),
+    [snapshot?.drivers],
   );
-  const backendReady = backend === "live";
-  const playbackReady = delay === 0 || snapshot?.playback?.ready === true;
-  const visibleDrivers = useMemo(() => {
-    const liveDrivers = Object.values(snapshot?.drivers ?? {});
-    if (online) {
-      return liveDrivers
-        .map((driver) => {
-          const fallback = drivers.find(
-            (item) => item.number === driver.number || item.code === driver.code,
-          );
-          const parsedPosition = Number(driver.position);
-          return {
-            number: driver.number ?? fallback?.number ?? "—",
-            code: driver.code ?? fallback?.code ?? "—",
-            team: driver.team ?? fallback?.team ?? "",
-            teamColor: driver.team_color ?? fallback?.teamColor ?? "#777777",
-            gap: driver.gap ?? "—",
-            interval: driver.interval ?? "—",
-            lastLap: driver.last_lap ?? "—",
-            bestLap: driver.best_lap ?? "—",
-            tyre: driver.tyre ?? fallback?.tyre ?? "M",
-            tyreAge: driver.tyre_age ?? 0,
-            progress: driver.progress,
-            position: Number.isFinite(parsedPosition) ? parsedPosition : undefined,
-          } satisfies Driver;
-        })
-        .sort((a, b) => (a.position ?? 999) - (b.position ?? 999));
-    }
-    return drivers.map((driver, index) => ({
-      ...driver,
-      progress: ((driver.progress ?? 0) + tick * 0.006 - delay * 0.00002 - index * 0.0005 + 1) % 1,
-    }));
-  }, [delay, online, snapshot?.drivers, tick]);
 
-  const active = visibleDrivers.find((driver) => driver.number === selected) ?? visibleDrivers[0] ?? drivers[0];
-  const lap = snapshot?.session?.lap ?? 24;
-  const totalLaps = snapshot?.session?.total_laps ?? 70;
-  const latestControl = snapshot?.race_control?.at(-1);
+  const feedStatus = snapshot?.connection?.status ?? "waiting";
+  const replay = feedStatus === "replay";
+  const sourceReady =
+    socketState === "connected" &&
+    (replay || feedStatus === "live" || feedStatus === "connected");
+  const sourceLabel = replay
+    ? "LOCAL REPLAY"
+    : sourceReady
+      ? "F1 API LIVE"
+      : socketState === "connecting"
+        ? "CONNECTING"
+        : "SOURCE OFFLINE";
   const trackStatus = snapshot?.session?.track_status ?? "WAITING";
-
-  const adjustDelay = (amount: number) =>
-    setDelay((value) => Math.min(120, Math.max(0, Math.round((value + amount) * 10) / 10)));
+  const raceControl = [...(snapshot?.race_control ?? [])].reverse().slice(0, 7);
 
   return (
-    <main className="dashboard-shell">
+    <main className="timing-wall">
       <header className="topbar">
         <div className="brand">
           <span className="brand-mark">A</span>
           <div>
             <strong>APEX LIVE</strong>
-            <small>UNOFFICIAL RACING DASHBOARD</small>
+            <small>UNOFFICIAL LIVE TIMING</small>
           </div>
         </div>
-        <div className="session-title">
-          <span className="round">ROUND 14</span>
-          <strong>{snapshot?.session?.meeting ?? "HUNGARIAN GRAND PRIX"}</strong>
-          <span>{snapshot?.session?.name ?? "WAITING"} · {snapshot?.session?.location ?? "HUNGARORING"}</span>
+
+        <div className="session-copy">
+          <span>{text(snapshot?.session?.location, "HUNGARORING")}</span>
+          <strong>
+            {text(snapshot?.session?.meeting, "HUNGARIAN GRAND PRIX")}
+          </strong>
+          <small>{text(snapshot?.session?.name, "WAITING FOR SESSION")}</small>
         </div>
-        <div className="session-status">
-          <span className="lap">LAP <b>{lap}</b> / {totalLaps}</span>
-          <span className={`flag ${trackStatus.toLowerCase().includes("yellow") ? "" : "green"}`}>{trackStatus}</span>
-          <span className={`connection ${online ? "online" : "demo"}`}>
-            <i /> {replaying ? "LOCAL REPLAY" : online ? "LOCAL LIVE" : backendReady ? "LOCAL READY" : "DEMO FEED"}
+
+        <div className="session-state">
+          <span className="session-clock">
+            TIME <b>{text(snapshot?.session?.remaining)}</b>
+          </span>
+          <span className="lap-count">
+            LAP <b>{snapshot?.session?.lap ?? "—"}</b>
+            <em>/ {snapshot?.session?.total_laps || "—"}</em>
+          </span>
+          <span
+            className={`track-flag ${
+              trackStatus.toLowerCase().includes("green") ? "green" : ""
+            }`}
+          >
+            {trackStatus}
+          </span>
+          <span className={`source-badge ${sourceReady ? "ready" : "offline"}`}>
+            <i />
+            {sourceLabel}
           </span>
         </div>
       </header>
 
-      <section className="timing-strip">
-        <div><span>SESSION TIME</span><b>{snapshot?.session?.remaining ?? "—"}</b></div>
-        <div><span>TRACK</span><b>{snapshot?.weather?.track_temp ? `${snapshot.weather.track_temp}°C` : "—"}</b></div>
-        <div><span>AIR</span><b>{snapshot?.weather?.air_temp ? `${snapshot.weather.air_temp}°C` : "—"}</b></div>
-        <div><span>RAIN</span><b>{snapshot?.weather?.rainfall ?? "—"}</b></div>
-        <button className="sync-trigger" onClick={() => setSyncOpen((value) => !value)} aria-expanded={syncOpen}>
-          <span>BROADCAST SYNC</span>
-          <b>{delay.toFixed(1)}s</b>
-          <i className={`buffer-dot ${playbackReady ? "" : "buffering"}`} /> {playbackReady ? "BUFFER HEALTHY" : `BUFFERING ${Math.floor(snapshot?.playback?.buffer_available_seconds ?? 0)}s`}
-        </button>
+      <section className="status-strip" aria-label="Source health">
+        <span>
+          TRANSPORT <b>SIGNALR CORE</b>
+        </span>
+        <span>
+          MESSAGES <b>{snapshot?.connection?.message_count ?? 0}</b>
+        </span>
+        <span>
+          LAST UPDATE <b>{clock(snapshot?.connection?.last_update)}</b>
+        </span>
+        <span>
+          RECORDER{" "}
+          <b className={snapshot?.recorder?.active ? "ok" : ""}>
+            {snapshot?.recorder?.active ? "ACTIVE" : "OFF"}
+          </b>
+        </span>
+        {snapshot?.connection?.last_error && (
+          <span className="source-error">
+            ERROR <b>{snapshot.connection.last_error}</b>
+          </span>
+        )}
       </section>
 
-      {syncOpen && (
-        <section className="sync-panel" aria-label="Broadcast sync controls">
-          <div className="sync-heading">
-            <div><span>SPOILER-SAFE PLAYBACK</span><strong>Broadcast sync</strong></div>
-            <button onClick={() => setSyncOpen(false)} aria-label="Chiudi sincronizzazione">×</button>
-          </div>
-          <label>
-            <span>Sorgente</span>
-            <select defaultValue="sky"><option value="sky">Sky decoder</option><option value="skygo">Sky Go</option><option value="f1tv">F1 TV</option><option value="custom">Custom</option></select>
-          </label>
-          <div className="delay-readout"><span>Dashboard dietro al live</span><b>{delay.toFixed(1)}<small>s</small></b></div>
-          <input aria-label="Delay broadcast" type="range" min="0" max="120" step="0.1" value={delay} onChange={(event) => setDelay(Number(event.target.value))} />
-          <div className="sync-buttons">
-            <button onClick={() => adjustDelay(-1)}>−1s</button>
-            <button onClick={() => adjustDelay(-0.1)}>−0.1s</button>
-            <button onClick={() => adjustDelay(0.1)}>+0.1s</button>
-            <button onClick={() => adjustDelay(1)}>+1s</button>
-          </div>
-          <button className="sync-action" onClick={() => setDelay(30)}>SINCRONIZZA AL PROSSIMO GIRO</button>
-          <button className="go-live" onClick={() => setDelay(0)}>VAI LIVE</button>
-        </section>
-      )}
+      <div className="content-grid">
+        <section className="leaderboard" aria-label="Live leaderboard">
+          <div className="table-scroll">
+            <div className="timing-head timing-grid">
+              <span>POS</span>
+              <span>DRIVER</span>
+              <span>TYRE</span>
+              <span>PIT</span>
+              <span>INT</span>
+              <span>GAP</span>
+              <span>LAST</span>
+              <span>BEST</span>
+              <span className="sectors-label">SECTORS / MINI SECTORS</span>
+            </div>
 
-      <div className="main-grid">
-        <section className="track-card panel">
-          <div className="panel-heading">
-            <div><span>{online ? "ESTIMATED FROM PUBLIC MICROSECTORS" : "DEMO POSITION"}</span><h1>{snapshot?.session?.location ?? "HUNGARORING"}</h1></div>
-            <div className="track-meta"><span>4.381 KM</span><span>14 TURNS</span></div>
-          </div>
-          <div className="track-stage">
-            <svg viewBox="0 0 100 100" role="img" aria-label="Mappa tecnica del circuito con posizione dei piloti">
-              <path className="track-shadow" d="M73 79 C59 92 34 87 23 71 C14 55 27 35 44 37 C55 38 45 24 56 16 C68 6 84 16 84 31 C85 45 70 49 72 59 C74 67 82 70 73 79" />
-              <path className="track-line" d="M73 79 C59 92 34 87 23 71 C14 55 27 35 44 37 C55 38 45 24 56 16 C68 6 84 16 84 31 C85 45 70 49 72 59 C74 67 82 70 73 79" />
-              <path className="sector sector-one" d="M73 79 C59 92 34 87 23 71 C17 62 19 50 26 43" />
-              <path className="sector sector-two" d="M26 43 C32 36 40 36 44 37 C55 38 45 24 56 16 C63 10 71 11 77 16" />
-              <path className="sector sector-three" d="M77 16 C87 24 84 39 78 46 C70 53 71 58 74 65 C78 72 79 75 73 79" />
-              {visibleDrivers.filter((driver) => driver.progress !== undefined).map((driver) => {
-                const [x, y] = pointFor(driver.progress ?? 0);
-                const isActive = driver.number === selected;
+            <div className="timing-body">
+              {drivers.length === 0 && (
+                <div className="empty-state">
+                  <strong>
+                    {socketState === "offline"
+                      ? "SOURCE OFFLINE"
+                      : "WAITING FOR REAL TIMING DATA"}
+                  </strong>
+                  <span>
+                    {socketState === "offline"
+                      ? "Avvia ./scripts/start-local.sh. La dashboard non usa dati demo."
+                      : "API collegata: la classifica apparirà al primo pacchetto TimingData."}
+                  </span>
+                </div>
+              )}
+
+              {drivers.map((driver, index) => {
+                const position = numeric(driver.position, index + 1);
+                const gap =
+                  position === 1 ? text(driver.gap, "LEADER") : text(driver.gap);
+                const pitState = driver.in_pit
+                  ? "IN"
+                  : driver.pit_out
+                    ? "OUT"
+                    : text(driver.pit_stops, "0");
                 return (
-                  <g key={driver.number} className={isActive ? "driver-marker active" : "driver-marker"} transform={`translate(${x} ${y})`} onClick={() => setSelected(driver.number)} role="button" tabIndex={0} aria-label={`Seleziona ${driver.code}`}>
-                    <circle r={isActive ? 4.2 : 3.2} fill={driver.teamColor} />
-                    <text y="1.2">{driver.code}</text>
-                  </g>
+                  <div
+                    className={`timing-row timing-grid ${
+                      driver.retired || driver.stopped ? "inactive" : ""
+                    }`}
+                    key={driver.number}
+                  >
+                    <b className="position">{position}</b>
+                    <span className="driver-cell">
+                      <i style={{ background: driver.team_color ?? "#777" }} />
+                      <strong>{text(driver.code, driver.number)}</strong>
+                      <small>{text(driver.team, `#${driver.number}`)}</small>
+                    </span>
+                    <span className={`tyre-cell ${compoundClass(driver.tyre)}`}>
+                      <b>{compoundLabel(driver.tyre)}</b>
+                      <small>{text(driver.tyre_age, "—")}L</small>
+                    </span>
+                    <span className={driver.in_pit ? "pit active" : "pit"}>
+                      {pitState}
+                    </span>
+                    <b className="numeric">{text(driver.interval)}</b>
+                    <b className="numeric gap">{gap}</b>
+                    <b className="numeric">{text(driver.last_lap)}</b>
+                    <b className="numeric best">{text(driver.best_lap)}</b>
+                    <div className="sector-group">
+                      {SECTOR_SIZES.map((size, sectorIndex) => (
+                        <MiniSectors
+                          key={sectorIndex}
+                          sector={driver.sectors?.[sectorIndex]}
+                          size={size}
+                          label={`Sector ${sectorIndex + 1}`}
+                        />
+                      ))}
+                    </div>
+                  </div>
                 );
               })}
-            </svg>
-            {visibleDrivers.length > 0 && <div className="selected-driver">
-              <span style={{ background: active.teamColor }} />
-              <div><small>FOCUS DRIVER</small><strong>{active.code} <em>#{active.number}</em></strong></div>
-              <div><small>LAST LAP</small><strong>{active.lastLap}</strong></div>
-              <div><small>GAP</small><strong>{active.gap}</strong></div>
-            </div>}
-          </div>
-          <div className="track-footer">
-            <span><i className="s1" /> SECTOR 1</span><span><i className="s2" /> SECTOR 2</span><span><i className="s3" /> SECTOR 3</span>
-            <span className="delayed">DISPLAY −{delay.toFixed(1)}s</span>
+            </div>
           </div>
         </section>
 
-        <section className="leaderboard panel">
-          <div className="panel-heading compact">
-            <div><span>RACE ORDER</span><h2>LEADERBOARD</h2></div>
-            <div className="legend"><span>GAP</span><span>INT</span><span>TYRE</span></div>
-          </div>
-          <div className="table-head"><span>POS</span><span>DRIVER</span><span>GAP</span><span>INT</span><span>LAST LAP</span><span>TYRE</span></div>
-          <div className="driver-list">
-            {visibleDrivers.length === 0 && (
-              <div className="empty-state">
-                <strong>{playbackReady ? "WAITING FOR TIMING" : "BUILDING SPOILER-SAFE BUFFER"}</strong>
-                <span>{playbackReady ? "The public feed is connected; timing will appear with the next update." : `Playback starts when ${delay.toFixed(1)} seconds of history are available.`}</span>
-              </div>
-            )}
-            {visibleDrivers.map((driver, index) => (
-              <button key={driver.number} className={driver.number === selected ? "driver-row selected" : "driver-row"} onClick={() => setSelected(driver.number)}>
-                <b className="position">{String(driver.position ?? index + 1).padStart(2, "0")}</b>
-                <span className="driver-id"><i style={{ background: driver.teamColor }} /><strong>{driver.code}</strong><small>{driver.team}</small></span>
-                <span className="gap">{driver.gap}</span>
-                <span>{driver.interval}</span>
-                <span>{driver.lastLap}</span>
-                <span className="tyre-cell"><i className={`tyre ${tyreClass[driver.tyre]}`}>{driver.tyre}</i><small>{driver.tyreAge}L</small></span>
-              </button>
-            ))}
-          </div>
-        </section>
+        <aside className="side-rail">
+          <section className="rail-section weather">
+            <h2>WEATHER</h2>
+            <div className="weather-grid">
+              <WeatherItem
+                label="AIR"
+                value={snapshot?.weather?.air_temp}
+                suffix="°C"
+              />
+              <WeatherItem
+                label="TRACK"
+                value={snapshot?.weather?.track_temp}
+                suffix="°C"
+              />
+              <WeatherItem
+                label="HUMIDITY"
+                value={snapshot?.weather?.humidity}
+                suffix="%"
+              />
+              <WeatherItem
+                label="PRESSURE"
+                value={snapshot?.weather?.pressure}
+                suffix=" mbar"
+              />
+              <WeatherItem
+                label="RAINFALL"
+                value={snapshot?.weather?.rainfall}
+              />
+              <WeatherItem
+                label="WIND"
+                value={snapshot?.weather?.wind_speed}
+                suffix=" km/h"
+              />
+              <WeatherItem
+                label="DIRECTION"
+                value={snapshot?.weather?.wind_direction}
+              />
+            </div>
+          </section>
+
+          <section className="rail-section race-control">
+            <h2>RACE CONTROL</h2>
+            <div className="control-list">
+              {raceControl.length === 0 && (
+                <div className="control-empty">NO MESSAGES YET</div>
+              )}
+              {raceControl.map((item, index) => (
+                <article key={`${item.timestamp}-${item.message}-${index}`}>
+                  <header>
+                    <time>{clock(item.timestamp)}</time>
+                    <span>{text(item.category, "INFO")}</span>
+                  </header>
+                  <p>{text(item.message)}</p>
+                </article>
+              ))}
+            </div>
+          </section>
+        </aside>
       </div>
 
-      <footer className="race-control">
-        <div className="control-title"><span>RACE CONTROL</span><strong>LIVE FEED</strong></div>
-        <div className="message">
-          <time>{latestControl?.timestamp?.slice(11, 19) ?? "—"}</time>
-          <span className="message-type">{latestControl?.category ?? "WAITING"}</span>
-          <p>{latestControl?.message ?? "In attesa del race control"}</p>
-        </div>
-        <div className="system-health">
-          <span><i className={online ? "ok" : "warn"} /> {replaying ? "REPLAY CONNECTED" : online ? "COLLECTOR CONNECTED" : backendReady ? "SOURCE WAITING" : "DEMO MODE"}</span>
-          <span><i className="recording" /> RECORDER {snapshot?.recorder?.active ? "ACTIVE" : "READY"}</span>
-          <span>{snapshot?.connection?.message_count ?? 0} MSG</span>
-        </div>
+      <footer>
+        <span>
+          REAL DATA ONLY · NO DEMO FALLBACK · ZERO DISPLAY DELAY
+        </span>
+        <span>
+          {drivers.length} DRIVERS · {sourceLabel}
+        </span>
       </footer>
     </main>
   );
