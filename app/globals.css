@@ -75,7 +75,7 @@ body {
 }
 
 .brand strong {
-  font-size: 14px;
+  font-size: 15px;
   letter-spacing: 0.16em;
 }
 
@@ -84,7 +84,7 @@ body {
 .session-copy small {
   margin-top: 3px;
   color: var(--muted);
-  font-size: 8px;
+  font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.14em;
 }
@@ -96,7 +96,7 @@ body {
 .session-copy strong {
   display: block;
   margin-top: 3px;
-  font-size: 15px;
+  font-size: 17px;
   letter-spacing: 0.04em;
 }
 
@@ -122,7 +122,7 @@ body {
   padding: 0 9px;
   border: 1px solid var(--line);
   color: var(--muted);
-  font-size: 8px;
+  font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.08em;
   white-space: nowrap;
@@ -181,7 +181,7 @@ body {
   padding: 0 12px;
   border-right: 1px solid var(--line);
   color: var(--muted);
-  font-size: 8px;
+  font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.1em;
 }
@@ -236,7 +236,7 @@ body {
   height: 29px;
   padding: 0 8px;
   color: #a5a9af;
-  font-size: 8px;
+  font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.1em;
   border-bottom: 1px solid var(--line);
@@ -252,7 +252,7 @@ body {
   padding: 0 8px;
   border-bottom: 1px solid #22252a;
   background: var(--row);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .timing-row:nth-child(even) {
@@ -268,7 +268,7 @@ body {
 }
 
 .position {
-  font-size: 12px;
+  font-size: 13px;
   text-align: center;
 }
 
@@ -286,13 +286,13 @@ body {
 }
 
 .driver-cell strong {
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .driver-cell small {
   overflow: hidden;
   color: var(--muted);
-  font-size: 7px;
+  font-size: 8px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -310,12 +310,12 @@ body {
   place-items: center;
   border: 2px solid currentColor;
   border-radius: 50%;
-  font-size: 8px;
+  font-size: 9px;
 }
 
 .tyre-cell small {
   color: #b9bdc2;
-  font-size: 8px;
+  font-size: 9px;
 }
 
 .tyre-cell.soft {
@@ -355,7 +355,7 @@ body {
 .numeric {
   overflow: hidden;
   color: #e4e6e8;
-  font-size: 9px;
+  font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -394,7 +394,7 @@ body {
 
 .mini-sector-strip i {
   width: 5px;
-  height: 14px;
+  height: 16px;
   flex: 1 1 3px;
   max-width: 7px;
   border-radius: 2px;
@@ -420,7 +420,7 @@ body {
 .sector-cell b {
   overflow: hidden;
   color: #b8bcc2;
-  font-size: 9px;
+  font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -457,6 +457,7 @@ body {
 
 .side-rail {
   display: grid;
+  grid-template-rows: auto 1fr;
   align-content: start;
   gap: 8px;
 }
@@ -469,7 +470,7 @@ body {
   padding: 0 10px;
   border-bottom: 1px solid var(--line);
   color: #c7cacf;
-  font-size: 9px;
+  font-size: 10px;
   letter-spacing: 0.1em;
 }
 
@@ -499,18 +500,27 @@ body {
 
 .weather-item span {
   color: var(--muted);
-  font-size: 7px;
+  font-size: 8px;
   letter-spacing: 0.07em;
 }
 
 .weather-item b {
   margin-top: 4px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
 }
 
+.race-control {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .control-list {
+  min-height: 0;
+  flex: 1;
   display: grid;
+  grid-auto-rows: minmax(58px, 1fr);
   gap: 5px;
   padding: 7px;
 }
@@ -532,7 +542,7 @@ body {
 .control-list time,
 .control-list article span {
   color: var(--muted);
-  font-size: 8px;
+  font-size: 9px;
 }
 
 .control-list article span {
@@ -544,7 +554,7 @@ body {
 .control-list p {
   margin: 5px 0 0;
   color: #e2e4e7;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.35;
 }
 

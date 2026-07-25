@@ -148,6 +148,31 @@ def test_weather_updates_are_merged_instead_of_erased():
     }
 
 
+def test_partial_driver_directory_updates_preserve_identity():
+    normalizer = StateNormalizer()
+    normalizer.apply(
+        {
+            "R": {
+                "DriverList": {
+                    "44": {
+                        "Tla": "HAM",
+                        "TeamName": "Ferrari",
+                        "TeamColour": "E80020",
+                    }
+                }
+            }
+        }
+    )
+    normalizer.apply({"M": [{"A": ["DriverList", {"44": {"RacingNumber": "44"}}]}]})
+
+    assert normalizer.snapshot()["drivers"]["44"] == {
+        "number": "44",
+        "code": "HAM",
+        "team": "Ferrari",
+        "team_color": "#E80020",
+    }
+
+
 def test_raw_recorder_writes_gzipped_ndjson(tmp_path):
     recorder = RawRecorder(tmp_path)
     path = recorder.start()

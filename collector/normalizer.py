@@ -88,12 +88,14 @@ class StateNormalizer:
             for number, driver in payload.items():
                 if isinstance(driver, dict):
                     current = self.state["drivers"].setdefault(str(number), {})
-                    current.update(
-                        number=str(number),
-                        code=driver.get("Tla") or driver.get("BroadcastName") or str(number),
-                        team=driver.get("TeamName") or "",
-                        team_color=f"#{driver.get('TeamColour', '777777')}",
-                    )
+                    current["number"] = str(number)
+                    code = driver.get("Tla") or driver.get("BroadcastName")
+                    if code:
+                        current["code"] = code
+                    if "TeamName" in driver:
+                        current["team"] = driver["TeamName"] or ""
+                    if "TeamColour" in driver:
+                        current["team_color"] = f"#{driver['TeamColour'] or '777777'}"
         elif topic == "TimingData" and isinstance(payload, dict):
             for number, timing in (payload.get("Lines") or {}).items():
                 if not isinstance(timing, dict):

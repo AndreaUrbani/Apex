@@ -239,7 +239,7 @@ export default function Dashboard() {
         ? "CONNECTING"
         : "SOURCE OFFLINE";
   const trackStatus = snapshot?.session?.track_status ?? "WAITING";
-  const raceControl = [...(snapshot?.race_control ?? [])].reverse().slice(0, 7);
+  const raceControl = [...(snapshot?.race_control ?? [])].reverse().slice(0, 10);
 
   return (
     <main className="timing-wall">
