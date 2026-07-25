@@ -3,11 +3,23 @@
 
 import asyncio
 import json
+import os
 import sys
+import time
+from pathlib import Path
 from urllib.parse import urlencode
 
-import requests
-import websockets
+try:
+    import requests
+    import websockets
+except ModuleNotFoundError:
+    project_python = Path(__file__).resolve().parents[1] / ".venv/bin/python"
+    if project_python.exists() and Path(sys.executable).resolve() != project_python.resolve():
+        os.execv(
+            str(project_python),
+            [str(project_python), str(Path(__file__).resolve()), *sys.argv[1:]],
+        )
+    raise
 
 NEGOTIATE_URL = "https://livetiming.formula1.com/signalrcore/negotiate?negotiateVersion=1"
 CONNECT_URL = "wss://livetiming.formula1.com/signalrcore"
@@ -20,8 +32,10 @@ REQUIRED_TOPICS = {
     "WeatherData",
     "RaceControlMessages",
 }
+POSITION_TOPICS = {"Position.z", "CarData.z"}
 TOPICS = sorted(
     REQUIRED_TOPICS
+    | POSITION_TOPICS
     | {
         "SessionStatus",
         "ExtrapolatedClock",
@@ -84,6 +98,30 @@ async def preflight() -> dict:
         missing = sorted(REQUIRED_TOPICS - set(result))
         if missing:
             raise RuntimeError(f"Subscribed, but initial snapshot misses: {', '.join(missing)}")
+        position_updates = {topic: 0 for topic in POSITION_TOPICS}
+        observe_until = time.monotonic() + 8
+        while time.monotonic() < observe_until:
+            try:
+                raw = await asyncio.wait_for(
+                    socket.recv(),
+                    timeout=max(0.1, observe_until - time.monotonic()),
+                )
+            except asyncio.TimeoutError:
+                break
+            for frame in raw.split(RECORD_SEPARATOR):
+                if not frame:
+                    continue
+                payload = json.loads(frame)
+                if payload.get("type") == 6:
+                    await socket.send(json.dumps({"type": 6}) + RECORD_SEPARATOR)
+                    continue
+                arguments = payload.get("arguments") or []
+                if (
+                    payload.get("type") == 1
+                    and arguments
+                    and arguments[0] in POSITION_TOPICS
+                ):
+                    position_updates[arguments[0]] += 1
         session_info = result.get("SessionInfo") or {}
         timing_lines = (result.get("TimingData") or {}).get("Lines") or {}
         return {
@@ -94,6 +132,23 @@ async def preflight() -> dict:
             "drivers": len(timing_lines),
             "driver_directory": len(result.get("DriverList") or {}),
             "required_topics": sorted(REQUIRED_TOPICS),
+            "position_topics": {
+                topic: {
+                    "present": topic in result,
+                    "live_updates_in_8s": position_updates[topic],
+                    "encoded_bytes": (
+                        len(result[topic])
+                        if isinstance(result.get(topic), str)
+                        else None
+                    ),
+                    "payload_type": (
+                        type(result[topic]).__name__
+                        if topic in result
+                        else None
+                    ),
+                }
+                for topic in sorted(POSITION_TOPICS)
+            },
         }
 
 

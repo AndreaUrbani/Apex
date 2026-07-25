@@ -1,6 +1,8 @@
 import asyncio
+import base64
 import gzip
 import json
+import zlib
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -12,6 +14,12 @@ from collector.normalizer import StateNormalizer
 from collector.recorder import RawRecorder
 from collector.service import TimingService
 from collector.source import RECORD_SEPARATOR, iter_core_batches
+
+
+def encode_position_payload(payload):
+    compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    compressed = compressor.compress(json.dumps(payload).encode()) + compressor.flush()
+    return base64.b64encode(compressed).decode()
 
 
 def test_delay_buffer_returns_consistent_past_snapshot():
@@ -309,6 +317,91 @@ def test_public_microsectors_produce_an_estimated_track_progress():
     )
 
     assert normalizer.snapshot()["drivers"]["4"]["progress"] == pytest.approx(10 / 22, abs=0.0001)
+
+
+def test_position_z_is_decoded_without_using_microsector_estimates():
+    normalizer = StateNormalizer()
+    encoded = encode_position_payload(
+        {
+            "Position": [
+                {
+                    "Timestamp": "2026-07-25T14:58:38.100Z",
+                    "Entries": {
+                        "44": {
+                            "Status": "OnTrack",
+                            "X": -1378,
+                            "Y": -188,
+                            "Z": 2380,
+                        },
+                        "1": {"Status": "OnTrack", "X": 0, "Y": 0, "Z": 0},
+                    },
+                },
+                {
+                    "Timestamp": "2026-07-25T14:58:38.380Z",
+                    "Entries": {
+                        "44": {
+                            "Status": "OnTrack",
+                            "X": -1510,
+                            "Y": -80,
+                            "Z": 2380,
+                        }
+                    },
+                },
+            ]
+        }
+    )
+
+    normalizer.apply({"M": [{"A": ["Position.z", encoded]}]})
+    map_state = normalizer.snapshot()["map"]
+
+    assert map_state["status"] == "verified"
+    assert map_state["source"] == "f1-position-z"
+    assert map_state["sample_rate_hz"] == pytest.approx(3.57, abs=0.01)
+    assert map_state["positions"]["44"]["x"] == -1510
+    assert "progress" not in normalizer.snapshot()["drivers"].get("44", {})
+
+
+def test_map_watchdog_hides_stale_position_dots(tmp_path):
+    async def scenario():
+        service = TimingService(
+            Settings(
+                recording_dir=tmp_path / "recordings",
+                diagnostics_dir=tmp_path / "diagnostics",
+                enable_live_source=False,
+            )
+        )
+        await service.start()
+        encoded = encode_position_payload(
+            {
+                "Position": [
+                    {
+                        "Timestamp": "2026-07-25T14:58:38.100Z",
+                        "Entries": {
+                            "44": {
+                                "Status": "OnTrack",
+                                "X": -1378,
+                                "Y": -188,
+                                "Z": 2380,
+                            }
+                        },
+                    }
+                ]
+            }
+        )
+        await service.ingest({"M": [{"A": ["Position.z", encoded]}]})
+        last_update = datetime.fromisoformat(
+            service.normalizer.state["map"]["last_transport_update"]
+        )
+
+        await service.evaluate_map_health(last_update + timedelta(seconds=3))
+
+        assert service.normalizer.state["map"]["status"] == "stale"
+        codes = [event["code"] for event in service.diagnostics.events]
+        assert "MAP_POSITION_READY" in codes
+        assert "MAP_POSITION_STALE" in codes
+        await service.stop()
+
+    asyncio.run(scenario())
 
 
 def test_delay_never_falls_back_to_current_spoiler_state(tmp_path):
