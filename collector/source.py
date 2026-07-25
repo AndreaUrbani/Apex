@@ -26,7 +26,6 @@ TOPICS = [
     "RaceControlMessages",
     "WeatherData",
     "TopThree",
-    "Position.z",
     "Heartbeat",
 ]
 

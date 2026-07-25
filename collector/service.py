@@ -28,7 +28,6 @@ class TimingService:
         self._source_connected_at: datetime | None = None
         self._last_report_at: datetime | None = None
         self._feed_health = "starting"
-        self._map_health = "unavailable"
         self._last_status_signature: tuple[str, str | None] | None = None
         if config.replay_file:
             self.source = ReplaySource(
@@ -100,29 +99,6 @@ class TimingService:
             )
         self.recorder.write(batch, now)
         state = self.normalizer.apply(batch)
-        map_health = state["map"]["status"]
-        if map_health != self._map_health:
-            if map_health == "verified":
-                self.diagnostics.record(
-                    "info",
-                    (
-                        "MAP_POSITION_RECOVERED"
-                        if self._map_health == "stale"
-                        else "MAP_POSITION_READY"
-                    ),
-                    "Verified Position.z coordinates are available",
-                    {
-                        "sample_rate_hz": state["map"]["sample_rate_hz"],
-                        "drivers": len(state["map"]["positions"]),
-                    },
-                )
-            elif map_health == "invalid":
-                self.diagnostics.record(
-                    "error",
-                    "MAP_POSITION_INVALID",
-                    state["map"].get("reason") or "Position.z is invalid",
-                )
-            self._map_health = map_health
         self.normalizer.state["connection"].pop("stale_for_seconds", None)
         state["connection"].pop("stale_for_seconds", None)
         if isinstance(self.source, ReplaySource):
@@ -169,31 +145,6 @@ class TimingService:
         while True:
             await asyncio.sleep(1)
             await self.evaluate_feed_health()
-            await self.evaluate_map_health()
-
-    async def evaluate_map_health(self, now: datetime | None = None) -> None:
-        map_state = self.normalizer.state["map"]
-        last_update = map_state.get("last_transport_update")
-        if map_state.get("status") != "verified" or not last_update:
-            return
-        updated_at = datetime.fromisoformat(last_update)
-        stale_for = ((now or datetime.now(timezone.utc)) - updated_at).total_seconds()
-        if stale_for < 2.5:
-            return
-        map_state.update(
-            status="stale",
-            reason=f"No Position.z update for {stale_for:.1f} seconds",
-        )
-        if self._map_health != "stale":
-            self.diagnostics.record(
-                "warning",
-                "MAP_POSITION_STALE",
-                "Driver dots were hidden because Position.z stopped updating",
-                {"stale_for_seconds": round(stale_for, 1)},
-            )
-        self._map_health = "stale"
-        self.write_diagnostic_report()
-        await self.broadcast(self.normalizer.snapshot())
 
     async def evaluate_feed_health(self, now: datetime | None = None) -> None:
         current_time = now or datetime.now(timezone.utc)

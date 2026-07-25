@@ -1,13 +1,13 @@
 # Architecture
 
 ```text
-F1 live timing (`TimingData` + optional `Position.z`)
+F1 live timing
       │
       ▼
 SignalR source ──► raw gzip NDJSON recorder
       │
       ▼
-state normalizer ──► position decoder + map quality gate
+state normalizer
       │
       ├──► five-minute snapshot buffer
       │          │
@@ -26,3 +26,4 @@ Every incoming batch gets a local receipt timestamp and monotonic sequence befor
 ## Broadcast delay
 
 Delay applies to a coherent state snapshot, not to individual widgets. Increasing delay selects an older snapshot; decreasing it advances the shared playback clock. The UI must wait until enough buffer is available before displaying spoiler-sensitive data.
+

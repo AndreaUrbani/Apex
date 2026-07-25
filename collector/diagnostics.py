@@ -70,7 +70,6 @@ class DiagnosticsLog:
         recorder = state.get("recorder") or {}
         session = state.get("session") or {}
         drivers = state.get("drivers") or {}
-        map_state = state.get("map") or {}
         return {
             "schema_version": 1,
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -90,10 +89,6 @@ class DiagnosticsLog:
                 "source_thread_alive": connection.get("source_thread_alive"),
                 "recorder_active": recorder.get("active", False),
                 "recorder_file": recorder.get("file"),
-                "map_status": map_state.get("status"),
-                "map_reason": map_state.get("reason"),
-                "map_sample_rate_hz": map_state.get("sample_rate_hz"),
-                "map_last_update": map_state.get("last_transport_update"),
             },
             "session": {
                 "meeting": session.get("meeting"),
@@ -107,7 +102,6 @@ class DiagnosticsLog:
                 "driver_count": len(drivers),
                 "topics": state.get("topics") or {},
                 "race_control_messages": len(state.get("race_control") or []),
-                "map_position_count": len(map_state.get("positions") or {}),
             },
             "recent_events": list(self.events),
         }

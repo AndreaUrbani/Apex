@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import hungaroringTrack from "@/public/tracks/hungaroring-2026.json";
 
 type Sector = {
   value?: string | null;
@@ -34,14 +33,6 @@ type ApiDriver = {
   sectors?: Sector[];
 };
 
-type MapPosition = {
-  x?: number;
-  y?: number;
-  z?: number;
-  status?: string;
-  timestamp?: string;
-};
-
 type Snapshot = {
   connection?: {
     status?: string;
@@ -59,17 +50,6 @@ type Snapshot = {
     total_laps?: number;
     track_status?: string;
     remaining?: string;
-    circuit_key?: number;
-    year?: number;
-  };
-  map?: {
-    status?: "unavailable" | "invalid" | "verified" | "stale";
-    reason?: string | null;
-    source?: string | null;
-    sample_rate_hz?: number;
-    last_transport_update?: string | null;
-    last_sample_at?: string | null;
-    positions?: Record<string, MapPosition>;
   };
   weather?: {
     air_temp?: string;
@@ -112,26 +92,6 @@ const SOCKET_URL = "ws://127.0.0.1:8000/ws";
 const REPORT_URL = "http://127.0.0.1:8000/diagnostics/report";
 const DOWNLOAD_URL = "http://127.0.0.1:8000/diagnostics/download";
 const SECTOR_SIZES = [7, 9, 6];
-const MAP_PADDING = 360;
-const MAP_OUTLIER_DISTANCE = 350;
-
-function rotatePoint(x: number, y: number) {
-  const radians = (hungaroringTrack.rotation_degrees * Math.PI) / 180;
-  return {
-    x: x * Math.cos(radians) - y * Math.sin(radians),
-    y: x * Math.sin(radians) + y * Math.cos(radians),
-  };
-}
-
-function distanceFromTrack(x: number, y: number) {
-  let closest = Number.POSITIVE_INFINITY;
-  for (const point of hungaroringTrack.points) {
-    const deltaX = x - point.x;
-    const deltaY = y - point.y;
-    closest = Math.min(closest, Math.hypot(deltaX, deltaY));
-  }
-  return closest;
-}
 
 function numeric(value: unknown, fallback = 999) {
   const parsed = Number(value);
@@ -224,144 +184,6 @@ function WeatherItem({
       <span>{label}</span>
       <b>{value ? `${value}${suffix}` : "—"}</b>
     </div>
-  );
-}
-
-function HungaroringMap({
-  snapshot,
-  drivers,
-}: {
-  snapshot: Snapshot | null;
-  drivers: ApiDriver[];
-}) {
-  const bounds = hungaroringTrack.bounds;
-  const minX = bounds.min_x - MAP_PADDING;
-  const minY = bounds.min_y - MAP_PADDING;
-  const width = bounds.max_x - bounds.min_x + MAP_PADDING * 2;
-  const height = bounds.max_y - bounds.min_y + MAP_PADDING * 2;
-  const path = hungaroringTrack.points
-    .map(
-      (point, index) =>
-        `${index === 0 ? "M" : "L"} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`,
-    )
-    .join(" ");
-  const driverDirectory = new Map(
-    drivers.map((driver) => [String(driver.number), driver]),
-  );
-  const projected = Object.entries(snapshot?.map?.positions ?? {})
-    .map(([number, position]) => {
-      if (typeof position.x !== "number" || typeof position.y !== "number") {
-        return null;
-      }
-      const point = rotatePoint(position.x, position.y);
-      const distance = distanceFromTrack(point.x, point.y);
-      if (distance > MAP_OUTLIER_DISTANCE) return null;
-      return {
-        number,
-        driver: driverDirectory.get(number),
-        x: ((point.x - minX) / width) * 100,
-        y: ((point.y - minY) / height) * 100,
-        distance,
-      };
-    })
-    .filter((position) => position !== null);
-
-  const circuitMatches =
-    snapshot?.session?.circuit_key === undefined ||
-    snapshot?.session?.circuit_key === null ||
-    Number(snapshot.session.circuit_key) === hungaroringTrack.circuit_key;
-  const sampleRate = snapshot?.map?.sample_rate_hz ?? 0;
-  const positionReady =
-    circuitMatches &&
-    snapshot?.map?.status === "verified" &&
-    sampleRate >= 2 &&
-    projected.length >= 10;
-  const hiddenCount =
-    Object.keys(snapshot?.map?.positions ?? {}).length - projected.length;
-
-  return (
-    <section className="rail-section circuit-map">
-      <header className="map-heading">
-        <div>
-          <span>LIVE TRACK</span>
-          <h2>HUNGARORING</h2>
-        </div>
-        <div className={`map-quality ${positionReady ? "verified" : "offline"}`}>
-          <i />
-          <strong>{positionReady ? "GPS VERIFIED" : "DOTS HIDDEN"}</strong>
-          <small>{sampleRate ? `${sampleRate.toFixed(1)} HZ` : "NO POSITION FEED"}</small>
-        </div>
-      </header>
-
-      <div
-        className="map-stage"
-        style={{ aspectRatio: `${width} / ${height}` }}
-      >
-        <svg
-          viewBox={`${minX} ${minY} ${width} ${height}`}
-          role="img"
-          aria-label="Verified Hungaroring circuit centerline"
-        >
-          <path className="track-shadow" d={`${path} Z`} />
-          <path className="track-edge" d={`${path} Z`} />
-          <path className="track-line" d={`${path} Z`} />
-          <line
-            className="start-finish"
-            x1={hungaroringTrack.start_finish.x - 115}
-            x2={hungaroringTrack.start_finish.x + 115}
-            y1={hungaroringTrack.start_finish.y}
-            y2={hungaroringTrack.start_finish.y}
-          />
-          {hungaroringTrack.corners.map((corner) => (
-            <g className="corner-label" key={corner.number}>
-              <circle cx={corner.x} cy={corner.y} r="105" />
-              <text x={corner.x} y={corner.y + 35}>
-                {corner.number}
-              </text>
-            </g>
-          ))}
-        </svg>
-
-        {positionReady &&
-          projected.map(({ number, driver, x, y, distance }) => (
-            <div
-              className="driver-dot"
-              key={number}
-              style={{
-                left: `${x}%`,
-                top: `${y}%`,
-                color: driver?.team_color ?? "#f4f5f6",
-                zIndex: 100 - numeric(driver?.position, 99),
-              }}
-              title={`${text(driver?.code, number)} · ${Math.round(distance / 10)} m from centerline`}
-            >
-              <i />
-              <b>{text(driver?.code, number)}</b>
-            </div>
-          ))}
-
-        {!positionReady && (
-          <div className="map-unavailable">
-            <strong>LIVE POSITION UNAVAILABLE</strong>
-            <span>
-              {circuitMatches
-                ? snapshot?.map?.reason ??
-                  "Waiting for verified Position.z coordinates"
-                : "Current session is not the Hungaroring"}
-            </span>
-          </div>
-        )}
-      </div>
-
-      <div className="map-footer">
-        <span>711-POINT CENTERLINE · VALIDATED AGAINST 2026 POSITION.Z</span>
-        <span>
-          {positionReady
-            ? `${projected.length} CARS · ${hiddenCount > 0 ? `${hiddenCount} OUTLIERS HIDDEN` : "ALL VALID"}`
-            : "NO MINI-SECTOR ESTIMATION"}
-        </span>
-      </div>
-    </section>
   );
 }
 
@@ -661,8 +483,6 @@ export default function Dashboard() {
         </section>
 
         <aside className="side-rail">
-          <HungaroringMap snapshot={snapshot} drivers={drivers} />
-
           <section className="rail-section weather">
             <h2>WEATHER</h2>
             <div className="weather-grid">

@@ -1,7 +1,3 @@
-import base64
-import json
-import statistics
-import zlib
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Iterator
@@ -21,7 +17,6 @@ def iter_messages(batch: dict[str, Any]) -> Iterator[tuple[str, Any, str | None]
 
 class StateNormalizer:
     def __init__(self):
-        self._position_timestamps: list[datetime] = []
         self.state: dict[str, Any] = {
             "connection": {"status": "connecting", "message_count": 0, "last_update": None},
             "recorder": {"active": False, "file": None},
@@ -33,17 +28,6 @@ class StateNormalizer:
                 "total_laps": 0,
                 "track_status": "UNKNOWN",
                 "remaining": None,
-                "circuit_key": None,
-                "year": None,
-            },
-            "map": {
-                "status": "unavailable",
-                "reason": "Position.z has not been received",
-                "source": None,
-                "sample_rate_hz": 0,
-                "last_transport_update": None,
-                "last_sample_at": None,
-                "positions": {},
             },
             "weather": {},
             "drivers": {},
@@ -80,14 +64,6 @@ class StateNormalizer:
             self.state["session"]["location"] = (
                 meeting.get("Location") or self.state["session"]["location"]
             )
-            circuit = meeting.get("Circuit") or {}
-            self.state["session"]["circuit_key"] = circuit.get(
-                "Key",
-                self.state["session"]["circuit_key"],
-            )
-            start_date = payload.get("StartDate")
-            if isinstance(start_date, str) and len(start_date) >= 4:
-                self.state["session"]["year"] = int(start_date[:4])
         elif topic == "LapCount" and isinstance(payload, dict):
             self.state["session"]["lap"] = payload.get("CurrentLap", self.state["session"]["lap"])
             self.state["session"]["total_laps"] = payload.get("TotalLaps", self.state["session"]["total_laps"])
@@ -198,88 +174,6 @@ class StateNormalizer:
                 seen.add(key)
                 deduplicated.append(item)
             self.state["race_control"] = list(reversed(deduplicated[:20]))
-        elif topic == "Position.z":
-            self._apply_positions(payload)
-
-    def _apply_positions(self, encoded: Any) -> None:
-        map_state = self.state["map"]
-        if not isinstance(encoded, str):
-            map_state.update(
-                status="invalid",
-                reason=f"Position.z payload is {type(encoded).__name__}, not a string",
-            )
-            return
-        try:
-            compressed = base64.b64decode(encoded)
-            payload = json.loads(
-                zlib.decompress(compressed, -zlib.MAX_WBITS)
-            )
-        except (ValueError, TypeError, zlib.error, json.JSONDecodeError) as error:
-            map_state.update(
-                status="invalid",
-                reason=f"Position.z decode failed: {type(error).__name__}",
-            )
-            return
-
-        valid_coordinates = 0
-        latest_sample: str | None = None
-        for frame in payload.get("Position") or []:
-            if not isinstance(frame, dict):
-                continue
-            timestamp = frame.get("Timestamp")
-            parsed_timestamp = self._parse_timestamp(timestamp)
-            if parsed_timestamp:
-                self._position_timestamps.append(parsed_timestamp)
-                self._position_timestamps = self._position_timestamps[-32:]
-                latest_sample = timestamp
-            for number, entry in (frame.get("Entries") or {}).items():
-                if not isinstance(entry, dict):
-                    continue
-                x = entry.get("X")
-                y = entry.get("Y")
-                if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
-                    continue
-                if x == 0 and y == 0:
-                    continue
-                valid_coordinates += 1
-                map_state["positions"][str(number)] = {
-                    "x": x,
-                    "y": y,
-                    "z": entry.get("Z"),
-                    "status": entry.get("Status"),
-                    "timestamp": timestamp,
-                }
-
-        if not valid_coordinates:
-            return
-        map_state.update(
-            status="verified",
-            reason=None,
-            source="f1-position-z",
-            sample_rate_hz=self._position_sample_rate(),
-            last_transport_update=datetime.now(timezone.utc).isoformat(),
-            last_sample_at=latest_sample or map_state["last_sample_at"],
-        )
-
-    @staticmethod
-    def _parse_timestamp(value: Any) -> datetime | None:
-        if not isinstance(value, str):
-            return None
-        try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError:
-            return None
-
-    def _position_sample_rate(self) -> float:
-        unique = sorted(set(self._position_timestamps))
-        deltas = [
-            (right - left).total_seconds()
-            for left, right in zip(unique, unique[1:])
-            if 0 < (right - left).total_seconds() < 2
-        ]
-        if not deltas:
-            return 0
-        return round(1 / statistics.median(deltas), 2)
 
     @staticmethod
     def _value(value: Any) -> Any:

@@ -4,13 +4,12 @@
 
 1. Run `./scripts/check-live-source.py`.
 2. Confirm the JSON says `"ok": true`, `"transport": "signalrcore"`, and lists
-   all required topics. Check `Position.z.live_updates_in_8s` separately.
+   all required topics.
 3. Run `./scripts/start-test.sh`.
 4. Open `http://localhost:3000`.
-5. Confirm the badge says `LOCAL REPLAY`, the map says `GPS VERIFIED` above
-   2 Hz, the driver dots move, the table contains real drivers, all three sector
-   groups contain colored mini-sector bars, and weather/Race Control are
-   populated.
+5. Confirm the badge says `LOCAL REPLAY`, the table contains real drivers, all
+   three sector groups contain colored mini-sector bars, and weather/Race
+   Control are populated.
 6. Stop the test with `Ctrl+C`.
 
 ## Sunday 26 July 2026
@@ -28,8 +27,6 @@ collector by **14:30**.
 8. Confirm the message counter and last-update clock continue changing.
 9. Confirm at least one real driver row appears when TimingData starts.
 10. Open `SYSTEM LOG` once and confirm `FEED HEALTH` is `HEALTHY`.
-11. For the map, require `GPS VERIFIED`, at least 2 Hz, and moving dots. If it
-    says `DOTS HIDDEN`, keep using the timing wall; do not enable estimates.
 
 If the dashboard says `SOURCE OFFLINE`, do not trust the table: there is no demo
 fallback. Keep the backend terminal visible and inspect its latest connection
@@ -39,8 +36,6 @@ error.
 
 - Do not stop the backend if the dashboard has a visual problem.
 - Watch source badge, message count, last update, and recorder status.
-- Watch the map badge. `GPS VERIFIED` is trustworthy for progress around the
-  lap; `DOTS HIDDEN` means position data failed its independent quality gate.
 - The current race MVP displays with zero artificial delay.
 - Note the time of any visible mismatch or disconnect.
 
@@ -60,8 +55,7 @@ error.
 
 The report is the fastest handoff because it includes source transitions,
 stale/recovery events, the latest upstream error, active topics, driver count,
-session state, map status/sample rate, and the exact local paths of the evidence
-files.
+session state, and the exact local paths of the evidence files.
 
 ## After the session
 
