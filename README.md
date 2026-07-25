@@ -17,6 +17,7 @@ sectors, every public mini-sector, weather, and Race Control messages.
 - FastAPI health, state, and WebSocket endpoints
 - Real-data-only UI with explicit offline/waiting states
 - Repeatable replay using the same parser and UI as race day
+- Persistent race-day black box with stale-feed watchdog and downloadable report
 
 ## Live data source
 
@@ -49,6 +50,28 @@ Dashboard: `http://localhost:3000`
 Local API: `http://127.0.0.1:8000/health`
 
 Recordings are written under `recordings/` and excluded from Git.
+
+## Race-day diagnostics
+
+Every local run creates two private, Git-ignored diagnostic artifacts:
+
+- `diagnostics/race-day-<timestamp>.ndjson`: append-only system event log
+- `diagnostics/latest-report.json`: current shareable snapshot
+
+The watchdog marks the feed as `warning` after 10 seconds without a timing
+update and `critical` after 30 seconds. A later update records
+`FEED_RECOVERED`, including the outage duration.
+
+Use the **SYSTEM LOG** control in the dashboard to inspect recent events, open
+the current JSON, or download `apex-live-diagnostic-report.json`. The report
+contains no account credentials: it includes connection health, last update,
+session, driver count, topic counters, recorder state, errors, and recent
+system events.
+
+Direct endpoints:
+
+- `http://127.0.0.1:8000/diagnostics/report`
+- `http://127.0.0.1:8000/diagnostics/download`
 
 ## Pre-race source test
 

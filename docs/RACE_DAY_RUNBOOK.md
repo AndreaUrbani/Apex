@@ -26,6 +26,7 @@ collector by **14:30**.
 7. Confirm `/health` returns `{"ok":true,...}`.
 8. Confirm the message counter and last-update clock continue changing.
 9. Confirm at least one real driver row appears when TimingData starts.
+10. Open `SYSTEM LOG` once and confirm `FEED HEALTH` is `HEALTHY`.
 
 If the dashboard says `SOURCE OFFLINE`, do not trust the table: there is no demo
 fallback. Keep the backend terminal visible and inspect its latest connection
@@ -37,6 +38,24 @@ error.
 - Watch source badge, message count, last update, and recorder status.
 - The current race MVP displays with zero artificial delay.
 - Note the time of any visible mismatch or disconnect.
+
+## If something goes wrong
+
+1. Do not immediately stop the backend: the recorder and black box should keep
+   collecting evidence.
+2. Open `SYSTEM LOG` in the dashboard.
+3. Note whether feed health is `WARNING`, `CRITICAL`, or `HEALTHY`.
+4. Click `DOWNLOAD REPORT`.
+5. Attach `apex-live-diagnostic-report.json` to the Codex conversation and say
+   the approximate time when the problem became visible.
+6. If the report cannot be downloaded, attach
+   `diagnostics/latest-report.json` directly from the project folder.
+7. Keep the newest `diagnostics/race-day-*.ndjson` and
+   `recordings/live-*.ndjson.gz` files in place until the incident is resolved.
+
+The report is the fastest handoff because it includes source transitions,
+stale/recovery events, the latest upstream error, active topics, driver count,
+session state, and the exact local paths of the evidence files.
 
 ## After the session
 

@@ -1,3 +1,4 @@
+import asyncio
 import gzip
 import json
 from datetime import datetime, timedelta, timezone
@@ -6,6 +7,7 @@ import pytest
 
 from collector.buffer import DelayBuffer
 from collector.config import Settings
+from collector.diagnostics import DiagnosticsLog
 from collector.normalizer import StateNormalizer
 from collector.recorder import RawRecorder
 from collector.service import TimingService
@@ -183,6 +185,75 @@ def test_raw_recorder_writes_gzipped_ndjson(tmp_path):
         envelope = json.loads(handle.readline())
     assert envelope["sequence"] == 1
     assert envelope["batch"]["R"]["LapCount"]["CurrentLap"] == 1
+
+
+def test_diagnostics_log_persists_events_and_shareable_report(tmp_path):
+    diagnostics = DiagnosticsLog(tmp_path / "diagnostics")
+    event_path = diagnostics.start("replay")
+    diagnostics.record(
+        "warning",
+        "FEED_STALE_WARNING",
+        "No timing update received",
+        {"stale_for_seconds": 12},
+    )
+    report = diagnostics.build_report(
+        {
+            "connection": {"status": "stale", "message_count": 42},
+            "recorder": {"active": True, "file": "recording.ndjson.gz"},
+            "session": {"meeting": "Hungarian Grand Prix", "lap": 20},
+            "drivers": {"44": {"code": "HAM"}},
+            "topics": {"TimingData": 10},
+            "race_control": [],
+        },
+        mode="replay",
+        feed_health="warning",
+        stale_for_seconds=12,
+    )
+    report_path = diagnostics.write_report(report)
+    diagnostics.close()
+
+    events = [
+        json.loads(line)
+        for line in event_path.read_text(encoding="utf-8").splitlines()
+    ]
+    saved_report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert [event["code"] for event in events] == [
+        "SYSTEM_STARTED",
+        "FEED_STALE_WARNING",
+    ]
+    assert saved_report["health"]["feed"] == "warning"
+    assert saved_report["data"]["driver_count"] == 1
+    assert saved_report["recent_events"][-1]["details"]["stale_for_seconds"] == 12
+
+
+def test_watchdog_records_stale_feed_and_recovery(tmp_path):
+    async def scenario():
+        service = TimingService(
+            Settings(
+                recording_dir=tmp_path / "recordings",
+                diagnostics_dir=tmp_path / "diagnostics",
+                enable_live_source=False,
+                stale_warning_seconds=2,
+                stale_critical_seconds=5,
+            )
+        )
+        await service.start()
+        now = datetime.now(timezone.utc)
+        service._source_connected_at = now - timedelta(seconds=6)
+
+        await service.evaluate_feed_health(now)
+        assert service.diagnostics_summary()["health"] == "critical"
+        assert service.normalizer.state["connection"]["status"] == "stale"
+
+        await service.ingest({"R": {"Heartbeat": {"Utc": now.isoformat()}}})
+        assert service.diagnostics_summary()["health"] == "healthy"
+        assert service.normalizer.state["connection"]["status"] == "live"
+        codes = [event["code"] for event in service.diagnostics.events]
+        assert "FEED_STALE_CRITICAL" in codes
+        assert "FEED_RECOVERED" in codes
+        await service.stop()
+
+    asyncio.run(scenario())
 
 
 def test_signalr_core_frames_are_translated_for_the_normalizer():

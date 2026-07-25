@@ -4,6 +4,7 @@ import asyncio
 
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from .config import settings
 from .service import TimingService
@@ -30,12 +31,34 @@ app.add_middleware(
 
 @app.get("/health")
 async def health():
-    return {"ok": True, "connection": service.normalizer.state["connection"]["status"]}
+    connection = service.normalizer.state["connection"]["status"]
+    feed_health = service.diagnostics_summary()["health"]
+    return {
+        "ok": connection != "source_unavailable" and feed_health != "critical",
+        "connection": connection,
+        "feed_health": feed_health,
+        "report": str(service.diagnostics.report_path.resolve()),
+    }
 
 
 @app.get("/state")
 async def state(delay: float = Query(default=0, ge=0, le=300)):
     return service.state(delay)
+
+
+@app.get("/diagnostics/report")
+async def diagnostics_report():
+    return service.write_diagnostic_report()
+
+
+@app.get("/diagnostics/download")
+async def diagnostics_download():
+    service.write_diagnostic_report()
+    return FileResponse(
+        service.diagnostics.report_path,
+        media_type="application/json",
+        filename="apex-live-diagnostic-report.json",
+    )
 
 
 @app.websocket("/ws")

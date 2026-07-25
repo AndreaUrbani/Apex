@@ -70,10 +70,27 @@ type Snapshot = {
     buffer_available_seconds?: number;
     ready?: boolean;
   };
+  diagnostics?: {
+    health?: "starting" | "waiting" | "healthy" | "warning" | "critical";
+    stale_for_seconds?: number | null;
+    event_count?: number;
+    event_log?: string | null;
+    report_file?: string;
+    recent_events?: Array<{
+      sequence?: number;
+      timestamp?: string;
+      level?: "info" | "warning" | "error";
+      code?: string;
+      message?: string;
+      details?: Record<string, unknown>;
+    }>;
+  };
   drivers?: Record<string, ApiDriver>;
 };
 
 const SOCKET_URL = "ws://127.0.0.1:8000/ws";
+const REPORT_URL = "http://127.0.0.1:8000/diagnostics/report";
+const DOWNLOAD_URL = "http://127.0.0.1:8000/diagnostics/download";
 const SECTOR_SIZES = [7, 9, 6];
 
 function numeric(value: unknown, fallback = 999) {
@@ -175,6 +192,7 @@ export default function Dashboard() {
   const [socketState, setSocketState] = useState<
     "connecting" | "connected" | "offline"
   >("connecting");
+  const [systemLogOpen, setSystemLogOpen] = useState(false);
   const socketRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
@@ -227,12 +245,16 @@ export default function Dashboard() {
   );
 
   const feedStatus = snapshot?.connection?.status ?? "waiting";
+  const feedHealth = snapshot?.diagnostics?.health ?? "starting";
+  const feedStale = feedHealth === "warning" || feedHealth === "critical";
   const replay = feedStatus === "replay";
   const sourceReady =
     socketState === "connected" &&
     (replay || feedStatus === "live" || feedStatus === "connected");
-  const sourceLabel = replay
-    ? "LOCAL REPLAY"
+  const sourceLabel = feedStale
+    ? "FEED STALE"
+    : replay
+      ? "LOCAL REPLAY"
     : sourceReady
       ? "F1 API LIVE"
       : socketState === "connecting"
@@ -275,7 +297,11 @@ export default function Dashboard() {
           >
             {trackStatus}
           </span>
-          <span className={`source-badge ${sourceReady ? "ready" : "offline"}`}>
+          <span
+            className={`source-badge ${
+              feedStale ? "warning" : sourceReady ? "ready" : "offline"
+            }`}
+          >
             <i />
             {sourceLabel}
           </span>
@@ -298,12 +324,82 @@ export default function Dashboard() {
             {snapshot?.recorder?.active ? "ACTIVE" : "OFF"}
           </b>
         </span>
+        <button
+          className={`system-log-trigger ${feedHealth}`}
+          onClick={() => setSystemLogOpen((value) => !value)}
+          aria-expanded={systemLogOpen}
+        >
+          SYSTEM LOG
+          <b>{feedHealth.toUpperCase()}</b>
+          <i>{snapshot?.diagnostics?.event_count ?? 0}</i>
+        </button>
         {snapshot?.connection?.last_error && (
           <span className="source-error">
             ERROR <b>{snapshot.connection.last_error}</b>
           </span>
         )}
       </section>
+
+      {systemLogOpen && (
+        <section className="diagnostics-panel" aria-label="Race day system log">
+          <header>
+            <div>
+              <span>RACE-DAY BLACK BOX</span>
+              <strong>SYSTEM LOG</strong>
+            </div>
+            <button
+              onClick={() => setSystemLogOpen(false)}
+              aria-label="Close system log"
+            >
+              ×
+            </button>
+          </header>
+
+          <div className={`diagnostic-health ${feedHealth}`}>
+            <span>FEED HEALTH</span>
+            <strong>{feedHealth.toUpperCase()}</strong>
+            {feedStale && (
+              <b>{snapshot?.diagnostics?.stale_for_seconds ?? 0}s without data</b>
+            )}
+          </div>
+
+          <p className="diagnostic-help">
+            Se qualcosa non funziona, scarica questo report e allegalo alla
+            conversazione: contiene stato, errori, topic ed eventi recenti.
+          </p>
+
+          <div className="diagnostic-actions">
+            <a href={REPORT_URL} target="_blank" rel="noreferrer">
+              OPEN JSON
+            </a>
+            <a href={DOWNLOAD_URL}>DOWNLOAD REPORT</a>
+          </div>
+
+          <div className="diagnostic-paths">
+            <span>LATEST REPORT</span>
+            <code>{snapshot?.diagnostics?.report_file ?? "Waiting…"}</code>
+            <span>EVENT LOG</span>
+            <code>{snapshot?.diagnostics?.event_log ?? "Waiting…"}</code>
+          </div>
+
+          <div className="diagnostic-events">
+            {[...(snapshot?.diagnostics?.recent_events ?? [])]
+              .reverse()
+              .map((event) => (
+                <article
+                  className={event.level ?? "info"}
+                  key={`${event.sequence}-${event.timestamp}-${event.code}`}
+                >
+                  <time>{clock(event.timestamp)}</time>
+                  <div>
+                    <strong>{text(event.code, "SYSTEM_EVENT")}</strong>
+                    <p>{text(event.message)}</p>
+                  </div>
+                </article>
+              ))}
+          </div>
+        </section>
+      )}
 
       <div className="content-grid">
         <section className="leaderboard" aria-label="Live leaderboard">

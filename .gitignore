@@ -44,6 +44,7 @@ next-env.d.ts
 # Formula 1 dashboard local runtime
 /.venv/
 /recordings/
+/diagnostics/
 /logs/
 *.ndjson
 *.ndjson.gz

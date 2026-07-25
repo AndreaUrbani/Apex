@@ -33,6 +33,7 @@ test("server-renders the Apex Live dashboard shell", async () => {
   assert.match(html, /Sectors \/ Mini Sectors/i);
   assert.match(html, /Weather/i);
   assert.match(html, /Race Control/i);
+  assert.match(html, /System Log/i);
   assert.match(html, /Real data only/i);
   assert.match(html, /Hungarian Grand Prix/i);
   assert.doesNotMatch(html, /Broadcast sync|Demo feed|track-stage/i);

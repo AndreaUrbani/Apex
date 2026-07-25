@@ -7,6 +7,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="APEX_", env_file=".env", extra="ignore")
 
     recording_dir: Path = Path("recordings")
+    diagnostics_dir: Path = Path("diagnostics")
+    diagnostics_event_limit: int = 200
+    stale_warning_seconds: float = 10.0
+    stale_critical_seconds: float = 30.0
     buffer_seconds: int = 300
     default_delay_seconds: float = 30.0
     enable_live_source: bool = True
