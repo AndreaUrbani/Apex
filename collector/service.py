@@ -29,6 +29,7 @@ class TimingService:
         self._last_report_at: datetime | None = None
         self._feed_health = "starting"
         self._last_status_signature: tuple[str, str | None] | None = None
+        self._last_race_mode: bool | None = None
         if config.replay_file:
             self.source = ReplaySource(
                 config.replay_file,
@@ -99,6 +100,25 @@ class TimingService:
             )
         self.recorder.write(batch, now)
         state = self.normalizer.apply(batch)
+        race_mode = state.get("session", {}).get("is_race")
+        if isinstance(race_mode, bool) and race_mode != self._last_race_mode:
+            self.diagnostics.record(
+                "info" if race_mode else "warning",
+                "RACE_MODE_ENABLED" if race_mode else "RACE_MODE_LOCKED",
+                (
+                    "Race session detected; timing wall enabled"
+                    if race_mode
+                    else "Non-race session detected; timing wall locked"
+                ),
+                {
+                    "session_type": state.get("session", {}).get("type"),
+                    "session_name": state.get("session", {}).get("name"),
+                    "display_policy": (
+                        "RACE_ENABLED" if race_mode else "LOCKED_UNTIL_RACE"
+                    ),
+                },
+            )
+            self._last_race_mode = race_mode
         self.normalizer.state["connection"].pop("stale_for_seconds", None)
         state["connection"].pop("stale_for_seconds", None)
         if isinstance(self.source, ReplaySource):

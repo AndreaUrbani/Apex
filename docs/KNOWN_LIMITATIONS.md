@@ -16,4 +16,17 @@ Official static `jsonStream` files remain accessible for completed sessions and 
 
 ## Dashboard data
 
-Until the live source is restored or replaced, the visual dashboard uses clearly labeled synthetic data. Track geometry and marker movement are a technical prototype, not official positioning.
+The dashboard is race-only. Practice, qualifying, and sprint sessions are
+deliberately locked and their TimingData is not ingested.
+
+The dashboard has no synthetic fallback and no map. If the anonymous source is
+offline or has not selected the Race session, the UI says so instead of showing
+invented timing.
+
+Mini-sector availability is upstream-dependent. The UI preserves every segment
+published by Formula 1's TimingData feed, but a segment can remain neutral or
+blank when the source does not publish a usable status during the race.
+
+Driver tags are operational summaries derived from timing fields and Race
+Control messages. They improve scan speed but do not replace the complete Race
+Control message when interpreting a steward decision.

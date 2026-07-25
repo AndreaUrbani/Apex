@@ -3,25 +3,40 @@
 
 import asyncio
 import json
+import os
 import sys
+from pathlib import Path
 from urllib.parse import urlencode
 
-import requests
-import websockets
+try:
+    import requests
+    import websockets
+except ModuleNotFoundError:
+    project_python = Path(__file__).resolve().parents[1] / ".venv/bin/python"
+    if project_python.exists() and Path(sys.executable).resolve() != project_python.resolve():
+        os.execv(
+            str(project_python),
+            [str(project_python), str(Path(__file__).resolve()), *sys.argv[1:]],
+        )
+    raise
 
 NEGOTIATE_URL = "https://livetiming.formula1.com/signalrcore/negotiate?negotiateVersion=1"
 CONNECT_URL = "wss://livetiming.formula1.com/signalrcore"
 RECORD_SEPARATOR = "\x1e"
 REQUIRED_TOPICS = {
     "SessionInfo",
+    "SessionStatus",
+    "TrackStatus",
     "DriverList",
     "TimingData",
     "TimingAppData",
     "WeatherData",
     "RaceControlMessages",
 }
+RACE_ONLY_TOPICS = {"LapCount"}
 TOPICS = sorted(
     REQUIRED_TOPICS
+    | RACE_ONLY_TOPICS
     | {
         "SessionStatus",
         "ExtrapolatedClock",
@@ -85,15 +100,34 @@ async def preflight() -> dict:
         if missing:
             raise RuntimeError(f"Subscribed, but initial snapshot misses: {', '.join(missing)}")
         session_info = result.get("SessionInfo") or {}
+        session_type = session_info.get("Type")
+        session_name = session_info.get("Name")
+        race_session = (
+            str(session_type or "").lower() == "race"
+            and str(session_name or "").lower() == "race"
+        )
         timing_lines = (result.get("TimingData") or {}).get("Lines") or {}
+        race_topics_pending = sorted(RACE_ONLY_TOPICS - set(result))
+        if race_session and race_topics_pending:
+            raise RuntimeError(
+                "Race session is active, but initial snapshot misses: "
+                + ", ".join(race_topics_pending)
+            )
         return {
             "ok": True,
             "transport": "signalrcore",
-            "session": session_info.get("Name"),
+            "session": session_name,
+            "session_type": session_type,
+            "race_session": race_session,
+            "display_policy": (
+                "RACE_ENABLED" if race_session else "LOCKED_UNTIL_RACE"
+            ),
             "meeting": (session_info.get("Meeting") or {}).get("Name"),
             "drivers": len(timing_lines),
             "driver_directory": len(result.get("DriverList") or {}),
             "required_topics": sorted(REQUIRED_TOPICS),
+            "race_topics_ready": not race_topics_pending,
+            "race_topics_pending": race_topics_pending,
         }
 
 

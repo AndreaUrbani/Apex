@@ -5,11 +5,13 @@
 1. Run `./scripts/check-live-source.py`.
 2. Confirm the JSON says `"ok": true`, `"transport": "signalrcore"`, and lists
    all required topics.
+   Before the Grand Prix, `LOCKED_UNTIL_RACE` is the correct display policy.
+   `LapCount` may appear in `race_topics_pending` until the Race session exists.
 3. Run `./scripts/start-test.sh`.
 4. Open `http://localhost:3000`.
-5. Confirm the badge says `LOCAL REPLAY`, the table contains real drivers, all
-   three sector groups contain colored mini-sector bars, and weather/Race
-   Control are populated.
+5. Confirm the badge says `LOCAL REPLAY`, the race bar says `GREEN FLAG`, the
+   table contains real drivers and status tags, all three sector groups contain
+   colored mini-sector bars, and weather/Race Control are populated.
 6. Stop the test with `Ctrl+C`.
 
 ## Sunday 26 July 2026
@@ -20,13 +22,17 @@ collector by **14:30**.
 1. Connect the Mac to power and a stable network.
 2. Confirm at least 2 GB of free disk space.
 3. Run `./scripts/check-live-source.py`.
+   When the Race session is active, confirm `race_topics_ready` is `true`.
 4. If the preflight is green, run `./scripts/start-local.sh`.
 5. Open `http://localhost:3000`.
 6. Confirm the badge switches to `F1 API LIVE`.
 7. Confirm `/health` returns `{"ok":true,...}`.
 8. Confirm the message counter and last-update clock continue changing.
-9. Confirm at least one real driver row appears when TimingData starts.
-10. Open `SYSTEM LOG` once and confirm `FEED HEALTH` is `HEALTHY`.
+9. Confirm the pre-race lock changes to the live race wall only when the
+   session says `Race`.
+10. Confirm at least one real driver row appears when TimingData starts.
+11. Open `SYSTEM LOG` once and confirm `FEED HEALTH` is `HEALTHY` and the log
+    contains `RACE_MODE_ENABLED`.
 
 If the dashboard says `SOURCE OFFLINE`, do not trust the table: there is no demo
 fallback. Keep the backend terminal visible and inspect its latest connection
@@ -37,6 +43,7 @@ error.
 - Do not stop the backend if the dashboard has a visual problem.
 - Watch source badge, message count, last update, and recorder status.
 - The current race MVP displays with zero artificial delay.
+- `RACE MODE ONLY` during Practice, Qualifying, or Sprint is intentional.
 - Note the time of any visible mismatch or disconnect.
 
 ## If something goes wrong

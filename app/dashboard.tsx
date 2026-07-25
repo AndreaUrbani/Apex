@@ -30,6 +30,22 @@ type ApiDriver = {
   laps?: string | number;
   pit_stops?: string | number;
   line?: string | number;
+  start_position?: number;
+  position_change?: number;
+  catching?: boolean;
+  lapped_laps?: number;
+  last_lap_overall_fastest?: boolean;
+  last_lap_personal_fastest?: boolean;
+  notices?: Record<
+    string,
+    {
+      label?: string;
+      tone?: string;
+      timestamp?: string;
+      expires_at?: string;
+      lap?: number;
+    }
+  >;
   sectors?: Sector[];
 };
 
@@ -48,8 +64,22 @@ type Snapshot = {
     location?: string;
     lap?: number;
     total_laps?: number;
+    type?: string | null;
+    status?: string;
+    is_race?: boolean | null;
     track_status?: string;
+    track_status_code?: string | null;
     remaining?: string;
+  };
+  race?: {
+    phase?: string;
+    label?: string;
+    tone?: string;
+    drs?: "enabled" | "disabled" | "unknown";
+    pit_lane?: "open" | "closed" | "unknown";
+    yellow_sectors?: number[];
+    chequered?: boolean;
+    current_utc?: string | null;
   };
   weather?: {
     air_temp?: string;
@@ -62,7 +92,11 @@ type Snapshot = {
   };
   race_control?: Array<{
     timestamp?: string;
+    lap?: number;
     category?: string;
+    flag?: string;
+    scope?: string;
+    driver_number?: string;
     message?: string;
   }>;
   playback?: {
@@ -187,6 +221,92 @@ function WeatherItem({
   );
 }
 
+type StatusTag = { label: string; tone: string };
+
+function noticeIsActive(
+  notice: NonNullable<ApiDriver["notices"]>[string],
+  currentLap: number,
+  currentUtc?: string | null,
+) {
+  if (notice.expires_at && currentUtc) {
+    const expires = new Date(notice.expires_at).getTime();
+    const current = new Date(currentUtc).getTime();
+    if (Number.isFinite(expires) && Number.isFinite(current)) {
+      return current <= expires;
+    }
+  }
+  if (
+    notice.expires_at &&
+    notice.lap !== undefined &&
+    currentLap > notice.lap + 1
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function driverStatusTags(
+  driver: ApiDriver,
+  currentLap: number,
+  currentUtc?: string | null,
+) {
+  const noticePriority: Record<string, number> = {
+    critical: 0,
+    penalty: 1,
+    warning: 2,
+    blue: 3,
+    muted: 4,
+  };
+  const tags: StatusTag[] = Object.values(driver.notices ?? {})
+    .filter((notice) => noticeIsActive(notice, currentLap, currentUtc))
+    .sort(
+      (left, right) =>
+        (noticePriority[left.tone ?? "muted"] ?? 9) -
+        (noticePriority[right.tone ?? "muted"] ?? 9),
+    )
+    .map((notice) => ({
+      label: text(notice.label),
+      tone: notice.tone ?? "muted",
+    }));
+
+  if (driver.retired) {
+    tags.push({
+      label: numeric(driver.laps, 0) === 0 ? "DNS" : "DNF",
+      tone: "critical",
+    });
+  } else if (driver.stopped) {
+    tags.push({ label: "STOPPED", tone: "critical" });
+  } else if (driver.in_pit) {
+    tags.push({ label: "PIT", tone: "pit" });
+  } else if (driver.pit_out) {
+    tags.push({ label: "PIT OUT", tone: "pit" });
+  } else if ((driver.lapped_laps ?? 0) > 0) {
+    tags.push({
+      label: `+${driver.lapped_laps}L`,
+      tone: "lapped",
+    });
+  } else if (driver.last_lap_overall_fastest) {
+    tags.push({ label: "FASTEST", tone: "fastest" });
+  } else if (driver.catching) {
+    tags.push({ label: "CLOSING", tone: "positive" });
+  } else if ((driver.position_change ?? 0) !== 0) {
+    const change = driver.position_change ?? 0;
+    tags.push({
+      label: change > 0 ? `▲ ${change}` : `▼ ${Math.abs(change)}`,
+      tone: change > 0 ? "positive" : "negative",
+    });
+  } else {
+    tags.push({ label: "RACING", tone: "neutral" });
+  }
+
+  const seen = new Set<string>();
+  return tags.filter((tag) => {
+    if (seen.has(tag.label)) return false;
+    seen.add(tag.label);
+    return true;
+  }).slice(0, 2);
+}
+
 export default function Dashboard() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [socketState, setSocketState] = useState<
@@ -261,7 +381,18 @@ export default function Dashboard() {
         ? "CONNECTING"
         : "SOURCE OFFLINE";
   const trackStatus = snapshot?.session?.track_status ?? "WAITING";
-  const raceControl = [...(snapshot?.race_control ?? [])].reverse().slice(0, 10);
+  const raceOnlyLocked = snapshot?.session?.is_race === false;
+  const race = snapshot?.race;
+  const raceControl = [...(snapshot?.race_control ?? [])]
+    .filter(
+      (item) =>
+        !(
+          item.flag?.toUpperCase() === "BLUE" &&
+          item.scope?.toLowerCase() === "driver"
+        ),
+    )
+    .reverse()
+    .slice(0, 10);
 
   return (
     <main className="timing-wall">
@@ -270,7 +401,7 @@ export default function Dashboard() {
           <span className="brand-mark">A</span>
           <div>
             <strong>APEX LIVE</strong>
-            <small>UNOFFICIAL LIVE TIMING</small>
+            <small>RACE CONTROL CONSOLE</small>
           </div>
         </div>
 
@@ -279,7 +410,11 @@ export default function Dashboard() {
           <strong>
             {text(snapshot?.session?.meeting, "HUNGARIAN GRAND PRIX")}
           </strong>
-          <small>{text(snapshot?.session?.name, "WAITING FOR SESSION")}</small>
+          <small>
+            {raceOnlyLocked
+              ? `${text(snapshot?.session?.name)} · HIDDEN`
+              : text(snapshot?.session?.name, "WAITING FOR RACE")}
+          </small>
         </div>
 
         <div className="session-state">
@@ -337,6 +472,40 @@ export default function Dashboard() {
           <span className="source-error">
             ERROR <b>{snapshot.connection.last_error}</b>
           </span>
+        )}
+      </section>
+
+      <section
+        className={`race-state-bar ${race?.tone ?? "muted"}`}
+        aria-label="Race state"
+      >
+        <div className="race-phase">
+          <span>RACE STATE</span>
+          <strong>{text(race?.label, "WAITING FOR RACE")}</strong>
+        </div>
+        {!raceOnlyLocked && (
+          <div className="race-state-tags">
+            <span className={`race-chip drs-${race?.drs ?? "unknown"}`}>
+              DRS {text(race?.drs, "UNKNOWN").toUpperCase()}
+            </span>
+            <span className={`race-chip pit-${race?.pit_lane ?? "unknown"}`}>
+              PIT LANE {text(race?.pit_lane, "UNKNOWN").toUpperCase()}
+            </span>
+            {(race?.yellow_sectors ?? []).map((sector) => (
+              <span className="race-chip yellow-sector" key={sector}>
+                YELLOW S{sector}
+              </span>
+            ))}
+            <span
+              className={`race-chip ${
+                Number(snapshot?.weather?.rainfall ?? 0) > 0 ? "wet" : "dry"
+              }`}
+            >
+              {Number(snapshot?.weather?.rainfall ?? 0) > 0
+                ? "RAIN"
+                : "DRY TRACK"}
+            </span>
+          </div>
         )}
       </section>
 
@@ -401,6 +570,20 @@ export default function Dashboard() {
         </section>
       )}
 
+      {raceOnlyLocked ? (
+        <section className="race-mode-lock">
+          <span>SESSION FILTERED</span>
+          <strong>RACE MODE ONLY</strong>
+          <p>
+            {text(snapshot?.session?.name, "This session")} is intentionally
+            hidden. Apex Live displays only the Grand Prix race: no practice,
+            qualifying or sprint data can enter the timing wall.
+          </p>
+          <div>
+            CURRENT SESSION <b>{text(snapshot?.session?.type)}</b>
+          </div>
+        </section>
+      ) : (
       <div className="content-grid">
         <section className="leaderboard" aria-label="Live leaderboard">
           <div className="table-scroll">
@@ -408,7 +591,7 @@ export default function Dashboard() {
               <span>POS</span>
               <span>DRIVER</span>
               <span>TYRE</span>
-              <span>PIT</span>
+              <span>STATUS</span>
               <span>INT</span>
               <span>GAP</span>
               <span>LAST</span>
@@ -436,11 +619,11 @@ export default function Dashboard() {
                 const position = numeric(driver.position, index + 1);
                 const gap =
                   position === 1 ? text(driver.gap, "LEADER") : text(driver.gap);
-                const pitState = driver.in_pit
-                  ? "IN"
-                  : driver.pit_out
-                    ? "OUT"
-                    : text(driver.pit_stops, "0");
+                const statusTags = driverStatusTags(
+                  driver,
+                  snapshot?.session?.lap ?? 0,
+                  snapshot?.race?.current_utc,
+                );
                 return (
                   <div
                     className={`timing-row timing-grid ${
@@ -458,12 +641,26 @@ export default function Dashboard() {
                       <b>{compoundLabel(driver.tyre)}</b>
                       <small>{text(driver.tyre_age, "—")}L</small>
                     </span>
-                    <span className={driver.in_pit ? "pit active" : "pit"}>
-                      {pitState}
+                    <span className="driver-status-tags">
+                      {statusTags.map((tag) => (
+                        <b className={tag.tone} key={tag.label}>
+                          {tag.label}
+                        </b>
+                      ))}
                     </span>
                     <b className="numeric">{text(driver.interval)}</b>
                     <b className="numeric gap">{gap}</b>
-                    <b className="numeric">{text(driver.last_lap)}</b>
+                    <b
+                      className={`numeric ${
+                        driver.last_lap_overall_fastest
+                          ? "purple"
+                          : driver.last_lap_personal_fastest
+                            ? "green"
+                            : ""
+                      }`}
+                    >
+                      {text(driver.last_lap)}
+                    </b>
                     <b className="numeric best">{text(driver.best_lap)}</b>
                     <div className="sector-group">
                       {SECTOR_SIZES.map((size, sectorIndex) => (
@@ -523,13 +720,18 @@ export default function Dashboard() {
           </section>
 
           <section className="rail-section race-control">
-            <h2>RACE CONTROL</h2>
+            <h2>
+              RACE CONTROL <small>BLUE FLAGS → DRIVER TAGS</small>
+            </h2>
             <div className="control-list">
               {raceControl.length === 0 && (
                 <div className="control-empty">NO MESSAGES YET</div>
               )}
               {raceControl.map((item, index) => (
-                <article key={`${item.timestamp}-${item.message}-${index}`}>
+                <article
+                  className={`flag-${(item.flag ?? "").toLowerCase().replaceAll(" ", "-")}`}
+                  key={`${item.timestamp}-${item.message}-${index}`}
+                >
                   <header>
                     <time>{clock(item.timestamp)}</time>
                     <span>{text(item.category, "INFO")}</span>
@@ -541,13 +743,15 @@ export default function Dashboard() {
           </section>
         </aside>
       </div>
+      )}
 
       <footer>
         <span>
-          REAL DATA ONLY · NO DEMO FALLBACK · ZERO DISPLAY DELAY
+          RACE ONLY · REAL DATA · NO DEMO FALLBACK · ZERO DISPLAY DELAY
         </span>
         <span>
-          {drivers.length} DRIVERS · {sourceLabel}
+          {raceOnlyLocked ? "SESSION LOCKED" : `${drivers.length} DRIVERS`} ·{" "}
+          {sourceLabel}
         </span>
       </footer>
     </main>

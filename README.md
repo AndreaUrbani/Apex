@@ -1,9 +1,14 @@
 # Apex Live
 
-A local-first Formula racing timing wall for the Hungarian Grand Prix. The
-current MVP deliberately does one job: turn Formula 1's public live timing feed
-into a readable leaderboard with gaps, lap times, tyres, pit state, all three
-sectors, every public mini-sector, weather, and Race Control messages.
+A local-first, race-only Formula 1 timing wall for the Hungarian Grand Prix.
+The product deliberately does one job: turn Formula 1's public live timing feed
+for the Sunday Grand Prix into a readable leaderboard with gaps, lap times,
+tyres, race status, all three sectors, every public mini-sector, weather, and
+Race Control messages.
+
+Practice, qualifying, and sprint sessions are intentionally rejected by the
+normalizer and replaced by an explicit `RACE MODE ONLY` lock screen. Their
+timing data cannot leak into the race wall.
 
 > Unofficial fan project. Not affiliated with Formula 1, the FIA, teams, broadcasters, or timing-data providers.
 
@@ -14,6 +19,10 @@ sectors, every public mini-sector, weather, and Race Control messages.
 - Normalized leaderboard, gap, interval, last/best lap, tyres, pit stops
 - Three sectors and the full 7 + 9 + 6 public mini-sector status bars
 - Weather and Race Control
+- Race state machine for start, green, yellow, Safety Car, VSC, red flag,
+  final lap, chequered, and finish
+- Driver tags for pit state, lapped cars, blue flags, warnings, investigations,
+  penalties, fastest laps, retirements, and position changes
 - FastAPI health, state, and WebSocket endpoints
 - Real-data-only UI with explicit offline/waiting states
 - Repeatable replay using the same parser and UI as race day
@@ -84,11 +93,15 @@ snapshot:
 ```
 
 A successful result has `"ok": true`, transport `signalrcore`, the latest
-session/meeting names, driver counts, and all six required topics.
+session/meeting names, driver counts, and all always-on required topics. Before
+the race, `"display_policy": "LOCKED_UNTIL_RACE"` and a pending race-only
+`LapCount` topic are valid. When the Grand Prix feed is selected the policy
+changes to `"RACE_ENABLED"` and `"race_topics_ready"` must be `true`.
 
 ## Repeatable end-to-end test
 
-Run `./scripts/start-test.sh` to replay the newest non-empty local recording.
+Run `./scripts/start-test.sh` to replay the prepared 2025 Hungarian Grand Prix
+race archive when present, otherwise the newest non-empty local recording.
 The same collector, normalizer, delay buffer, API, and dashboard paths are used,
 so the test exercises the product without depending on an active F1 session.
 

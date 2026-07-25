@@ -27,7 +27,14 @@ def test_delay_buffer_returns_consistent_past_snapshot():
 
 def test_normalizer_merges_partial_timing_updates():
     normalizer = StateNormalizer()
-    normalizer.apply({"R": {"LapCount": {"CurrentLap": 24, "TotalLaps": 70}}})
+    normalizer.apply(
+        {
+            "R": {
+                "SessionInfo": {"Type": "Race", "Name": "Race"},
+                "LapCount": {"CurrentLap": 24, "TotalLaps": 70},
+            }
+        }
+    )
     normalizer.apply(
         {
             "M": [
@@ -66,6 +73,7 @@ def test_normalizer_preserves_full_microsectors_across_partial_updates():
     normalizer.apply(
         {
             "R": {
+                "SessionInfo": {"Type": "Race", "Name": "Race"},
                 "TimingData": {
                     "Lines": {
                         "4": {
@@ -132,6 +140,7 @@ def test_weather_updates_are_merged_instead_of_erased():
     normalizer.apply(
         {
             "R": {
+                "SessionInfo": {"Type": "Race", "Name": "Race"},
                 "WeatherData": {
                     "AirTemp": "24.0",
                     "TrackTemp": "53.0",
@@ -155,6 +164,7 @@ def test_partial_driver_directory_updates_preserve_identity():
     normalizer.apply(
         {
             "R": {
+                "SessionInfo": {"Type": "Race", "Name": "Race"},
                 "DriverList": {
                     "44": {
                         "Tla": "HAM",
@@ -223,7 +233,62 @@ def test_diagnostics_log_persists_events_and_shareable_report(tmp_path):
     ]
     assert saved_report["health"]["feed"] == "warning"
     assert saved_report["data"]["driver_count"] == 1
+    assert saved_report["race"]["display_policy"] == "LOCKED_UNTIL_RACE"
     assert saved_report["recent_events"][-1]["details"]["stale_for_seconds"] == 12
+
+
+def test_diagnostic_report_includes_race_state_and_driver_notices(tmp_path):
+    diagnostics = DiagnosticsLog(tmp_path / "diagnostics")
+    diagnostics.start("replay")
+    report = diagnostics.build_report(
+        {
+            "connection": {"status": "replay", "message_count": 42},
+            "recorder": {"active": True, "file": "recording.ndjson.gz"},
+            "session": {
+                "meeting": "Hungarian Grand Prix",
+                "name": "Race",
+                "type": "Race",
+                "status": "Started",
+                "is_race": True,
+                "lap": 20,
+                "total_laps": 70,
+                "track_status": "AllClear",
+                "track_status_code": "1",
+            },
+            "race": {
+                "phase": "green",
+                "label": "GREEN FLAG",
+                "tone": "green",
+                "drs": "enabled",
+                "pit_lane": "open",
+                "yellow_sectors": [],
+                "chequered": False,
+            },
+            "drivers": {
+                "27": {
+                    "code": "HUL",
+                    "notices": {
+                        "penalty": {"label": "5S PENALTY"},
+                        "blue": {"label": "BLUE FLAG"},
+                    },
+                }
+            },
+            "topics": {"TimingData": 10},
+            "race_control": [],
+        },
+        mode="replay",
+        feed_health="healthy",
+        stale_for_seconds=0,
+    )
+    diagnostics.close()
+
+    assert report["session"]["is_race"] is True
+    assert report["race"]["phase"] == "green"
+    assert report["race"]["display_policy"] == "RACE_ENABLED"
+    assert report["data"]["active_driver_notices"] == {
+        "5S PENALTY": 1,
+        "BLUE FLAG": 1,
+    }
 
 
 def test_watchdog_records_stale_feed_and_recovery(tmp_path):
@@ -289,6 +354,7 @@ def test_public_microsectors_produce_an_estimated_track_progress():
     normalizer = StateNormalizer()
     normalizer.apply(
         {
+            "R": {"SessionInfo": {"Type": "Race", "Name": "Race"}},
             "M": [
                 {
                     "A": [
@@ -309,6 +375,240 @@ def test_public_microsectors_produce_an_estimated_track_progress():
     )
 
     assert normalizer.snapshot()["drivers"]["4"]["progress"] == pytest.approx(10 / 22, abs=0.0001)
+
+
+def test_non_race_sessions_are_locked_and_timing_is_not_ingested():
+    normalizer = StateNormalizer()
+    normalizer.apply(
+        {
+            "R": {
+                "SessionInfo": {
+                    "Type": "Qualifying",
+                    "Name": "Qualifying",
+                    "Meeting": {"Name": "Hungarian Grand Prix"},
+                },
+                "DriverList": {
+                    "44": {
+                        "Tla": "HAM",
+                        "TeamName": "Ferrari",
+                        "TeamColour": "E80020",
+                    }
+                },
+                "TimingData": {
+                    "Lines": {"44": {"Position": "1", "GapToLeader": ""}}
+                },
+                "WeatherData": {"AirTemp": "22.0"},
+                "RaceControlMessages": {
+                    "Messages": {
+                        "0": {
+                            "Utc": "2026-07-25T14:00:00Z",
+                            "Category": "Other",
+                            "Message": "PIT EXIT OPEN",
+                        }
+                    }
+                },
+            }
+        }
+    )
+
+    state = normalizer.snapshot()
+    assert state["session"]["is_race"] is False
+    assert state["race"]["phase"] == "locked"
+    assert state["race"]["label"] == "RACE MODE ONLY"
+    assert "44" not in state["drivers"]
+    assert state["weather"] == {}
+    assert state["race_control"] == []
+    assert state["race"]["pit_lane"] == "unknown"
+
+
+def test_race_identity_is_resolved_before_driver_and_timing_topics():
+    normalizer = StateNormalizer()
+    normalizer.apply(
+        {
+            "R": {
+                "DriverList": {"4": {"Tla": "NOR", "TeamName": "McLaren"}},
+                "TimingData": {"Lines": {"4": {"Position": "1"}}},
+                "SessionInfo": {"Type": "Race", "Name": "Race"},
+            }
+        }
+    )
+
+    state = normalizer.snapshot()
+    assert state["session"]["is_race"] is True
+    assert state["drivers"]["4"]["code"] == "NOR"
+    assert state["drivers"]["4"]["position"] == "1"
+
+
+@pytest.mark.parametrize(
+    ("code", "phase", "label"),
+    [
+        ("1", "green", "GREEN FLAG"),
+        ("2", "yellow", "YELLOW FLAG"),
+        ("4", "safety_car", "SAFETY CAR"),
+        ("5", "red_flag", "RED FLAG"),
+        ("6", "vsc", "VIRTUAL SAFETY CAR"),
+        ("7", "vsc_ending", "VSC ENDING"),
+    ],
+)
+def test_every_known_track_status_has_a_race_phase(code, phase, label):
+    normalizer = StateNormalizer()
+    normalizer.apply(
+        {
+            "R": {
+                "SessionInfo": {"Type": "Race", "Name": "Race"},
+                "SessionStatus": {"Status": "Started"},
+                "LapCount": {"CurrentLap": 12, "TotalLaps": 70},
+                "TrackStatus": {"Status": code},
+            }
+        }
+    )
+
+    race = normalizer.snapshot()["race"]
+    assert race["phase"] == phase
+    assert race["label"] == label
+
+
+def test_race_control_updates_global_tags_and_driver_notices():
+    normalizer = StateNormalizer()
+    normalizer.apply(
+        {
+            "R": {
+                "SessionInfo": {"Type": "Race", "Name": "Race"},
+                "SessionStatus": {"Status": "Started"},
+                "LapCount": {"CurrentLap": 20, "TotalLaps": 70},
+                "TimingData": {
+                    "Lines": {
+                        "27": {
+                            "Position": "10",
+                            "GapToLeader": "1L",
+                            "IntervalToPositionAhead": {
+                                "Value": "+1.200",
+                                "Catching": True,
+                            },
+                            "LastLapTime": {
+                                "Value": "1:21.000",
+                                "OverallFastest": True,
+                                "PersonalFastest": True,
+                            },
+                        }
+                    }
+                },
+            }
+        }
+    )
+    normalizer.apply(
+        {
+            "M": [
+                {
+                    "A": [
+                        "RaceControlMessages",
+                        {
+                            "Messages": [
+                                {
+                                    "Utc": "2026-07-26T13:20:00Z",
+                                    "Category": "Drs",
+                                    "Status": "DISABLED",
+                                    "Message": "DRS DISABLED",
+                                },
+                                {
+                                    "Utc": "2026-07-26T13:20:01Z",
+                                    "Category": "Other",
+                                    "Message": "PIT EXIT CLOSED",
+                                },
+                                {
+                                    "Utc": "2026-07-26T13:20:02Z",
+                                    "Category": "Flag",
+                                    "Flag": "DOUBLE YELLOW",
+                                    "Scope": "Sector",
+                                    "Sector": 8,
+                                    "Message": "DOUBLE YELLOW IN TRACK SECTOR 8",
+                                },
+                                {
+                                    "Utc": "2026-07-26T13:20:03Z",
+                                    "Lap": 20,
+                                    "Category": "Flag",
+                                    "Flag": "BLUE",
+                                    "Scope": "Driver",
+                                    "RacingNumber": "27",
+                                    "Message": "WAVED BLUE FLAG FOR CAR 27 (HUL)",
+                                },
+                                {
+                                    "Utc": "2026-07-26T13:20:04Z",
+                                    "Lap": 20,
+                                    "Category": "Other",
+                                    "Message": "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 27 (HUL)",
+                                },
+                            ]
+                        },
+                    ]
+                }
+            ]
+        }
+    )
+
+    state = normalizer.snapshot()
+    assert state["race"]["drs"] == "disabled"
+    assert state["race"]["pit_lane"] == "closed"
+    assert state["race"]["yellow_sectors"] == [8]
+    assert state["drivers"]["27"]["lapped_laps"] == 1
+    assert state["drivers"]["27"]["catching"] is True
+    assert state["drivers"]["27"]["last_lap_overall_fastest"] is True
+    assert state["drivers"]["27"]["notices"]["blue"]["label"] == "BLUE FLAG"
+    assert state["drivers"]["27"]["notices"]["penalty"]["label"] == "5S PENALTY"
+
+
+def test_position_change_and_race_finish_are_derived_from_real_updates():
+    normalizer = StateNormalizer()
+    normalizer.apply(
+        {
+            "R": {
+                "SessionInfo": {"Type": "Race", "Name": "Race"},
+                "SessionStatus": {"Status": "Started"},
+                "LapCount": {"CurrentLap": 1, "TotalLaps": 70},
+                "TimingData": {"Lines": {"44": {"Position": "6"}}},
+            }
+        }
+    )
+    normalizer.apply(
+        {
+            "M": [
+                {
+                    "A": [
+                        "LapCount",
+                        {"CurrentLap": 25, "TotalLaps": 70},
+                    ]
+                },
+                {
+                    "A": [
+                        "TimingData",
+                        {"Lines": {"44": {"Position": "3"}}},
+                    ]
+                },
+                {
+                    "A": [
+                        "RaceControlMessages",
+                        {
+                            "Messages": {
+                                "99": {
+                                    "Utc": "2026-07-26T14:38:27Z",
+                                    "Category": "Flag",
+                                    "Flag": "CHEQUERED",
+                                    "Scope": "Track",
+                                    "Message": "CHEQUERED FLAG",
+                                }
+                            }
+                        },
+                    ]
+                },
+            ]
+        }
+    )
+
+    state = normalizer.snapshot()
+    assert state["drivers"]["44"]["start_position"] == 6
+    assert state["drivers"]["44"]["position_change"] == 3
+    assert state["race"]["phase"] == "chequered"
+    assert state["race"]["label"] == "CHEQUERED FLAG"
 
 
 def test_delay_never_falls_back_to_current_spoiler_state(tmp_path):

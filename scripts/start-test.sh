@@ -5,6 +5,9 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_DIR"
 
 REPLAY_FILE="${APEX_REPLAY_FILE:-}"
+if [[ -z "$REPLAY_FILE" && -f "recordings/hungary-2025-race.ndjson.gz" ]]; then
+  REPLAY_FILE="recordings/hungary-2025-race.ndjson.gz"
+fi
 if [[ -z "$REPLAY_FILE" ]]; then
   BEST_SIZE=0
   while IFS= read -r -d '' CANDIDATE; do

@@ -69,7 +69,14 @@ class DiagnosticsLog:
         connection = state.get("connection") or {}
         recorder = state.get("recorder") or {}
         session = state.get("session") or {}
+        race = state.get("race") or {}
         drivers = state.get("drivers") or {}
+        notice_counts: dict[str, int] = {}
+        for driver in drivers.values():
+            for notice in (driver.get("notices") or {}).values():
+                label = notice.get("label")
+                if label:
+                    notice_counts[label] = notice_counts.get(label, 0) + 1
         return {
             "schema_version": 1,
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -94,14 +101,33 @@ class DiagnosticsLog:
                 "meeting": session.get("meeting"),
                 "name": session.get("name"),
                 "location": session.get("location"),
+                "type": session.get("type"),
+                "status": session.get("status"),
+                "is_race": session.get("is_race"),
                 "lap": session.get("lap"),
                 "total_laps": session.get("total_laps"),
                 "track_status": session.get("track_status"),
+                "track_status_code": session.get("track_status_code"),
+            },
+            "race": {
+                "phase": race.get("phase"),
+                "label": race.get("label"),
+                "tone": race.get("tone"),
+                "drs": race.get("drs"),
+                "pit_lane": race.get("pit_lane"),
+                "yellow_sectors": race.get("yellow_sectors") or [],
+                "chequered": race.get("chequered", False),
+                "display_policy": (
+                    "RACE_ENABLED"
+                    if session.get("is_race") is True
+                    else "LOCKED_UNTIL_RACE"
+                ),
             },
             "data": {
                 "driver_count": len(drivers),
                 "topics": state.get("topics") or {},
                 "race_control_messages": len(state.get("race_control") or []),
+                "active_driver_notices": notice_counts,
             },
             "recent_events": list(self.events),
         }
