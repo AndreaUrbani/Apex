@@ -1,0 +1,6 @@
+* text=auto eol=lf
+
+*.png binary
+*.gz binary
+data/circuits.geojson linguist-generated=true
+pnpm-lock.yaml linguist-generated=true
