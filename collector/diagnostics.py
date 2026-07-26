@@ -70,6 +70,8 @@ class DiagnosticsLog:
         recorder = state.get("recorder") or {}
         session = state.get("session") or {}
         race = state.get("race") or {}
+        archive = state.get("archive") or {}
+        context = state.get("context") or {}
         drivers = state.get("drivers") or {}
         notice_counts: dict[str, int] = {}
         for driver in drivers.values():
@@ -88,6 +90,18 @@ class DiagnosticsLog:
             },
             "health": {
                 "feed": feed_health,
+                "monitoring_paused": (
+                    race.get("chequered") is True
+                    or str(race.get("phase") or "").lower() == "finished"
+                ),
+                "monitoring_paused_reason": (
+                    "session_complete"
+                    if (
+                        race.get("chequered") is True
+                        or str(race.get("phase") or "").lower() == "finished"
+                    )
+                    else None
+                ),
                 "connection_status": connection.get("status"),
                 "last_update": connection.get("last_update"),
                 "message_count": connection.get("message_count", 0),
@@ -101,6 +115,10 @@ class DiagnosticsLog:
                 "meeting": session.get("meeting"),
                 "name": session.get("name"),
                 "location": session.get("location"),
+                "country": session.get("country"),
+                "circuit_key": session.get("circuit_key"),
+                "circuit_name": session.get("circuit_name"),
+                "year": session.get("year"),
                 "type": session.get("type"),
                 "status": session.get("status"),
                 "is_race": session.get("is_race"),
@@ -118,15 +136,29 @@ class DiagnosticsLog:
                 "yellow_sectors": race.get("yellow_sectors") or [],
                 "chequered": race.get("chequered", False),
                 "display_policy": (
-                    "RACE_ENABLED"
-                    if session.get("is_race") is True
-                    else "LOCKED_UNTIL_RACE"
+                    "LAST_COMPLETED_RACE"
+                    if archive.get("status") == "last_completed_race"
+                    else (
+                        "RACE_ENABLED"
+                        if session.get("is_race") is True
+                        else "LOCKED_UNTIL_RACE"
+                    )
                 ),
             },
             "data": {
+                "archive_status": archive.get("status"),
+                "archive_saved_at": archive.get("saved_at"),
                 "driver_count": len(drivers),
                 "topics": state.get("topics") or {},
                 "race_control_messages": len(state.get("race_control") or []),
+                "team_radio_captures": len(state.get("team_radio") or []),
+                "circuit_context_status": context.get("status"),
+                "circuit_history_status": (
+                    context.get("history") or {}
+                ).get("status"),
+                "championship_status": (
+                    context.get("championship") or {}
+                ).get("status"),
                 "active_driver_notices": notice_counts,
             },
             "recent_events": list(self.events),

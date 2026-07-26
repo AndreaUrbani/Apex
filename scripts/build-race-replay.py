@@ -22,7 +22,10 @@ TOPICS = (
     "DriverList",
     "TimingData",
     "TimingAppData",
+    "TimingStats",
+    "SessionData",
     "RaceControlMessages",
+    "TeamRadio",
     "WeatherData",
     "Heartbeat",
 )
@@ -65,6 +68,10 @@ def main() -> None:
         default=900,
         help="Amount of real session time after the selected start.",
     )
+    parser.add_argument(
+        "--base-utc",
+        help="Optional replay wall-clock start in ISO-8601 format.",
+    )
     arguments = parser.parse_args()
 
     end = arguments.start_seconds + arguments.duration_seconds
@@ -78,7 +85,11 @@ def main() -> None:
                 rows.append((elapsed, topic, timestamp, payload))
     rows.sort(key=lambda row: row[0])
 
-    base = datetime(2025, 8, 3, 13, 0, tzinfo=timezone.utc)
+    base = (
+        datetime.fromisoformat(arguments.base_utc.replace("Z", "+00:00"))
+        if arguments.base_utc
+        else datetime.now(timezone.utc)
+    )
     arguments.output.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(arguments.output, "wt", encoding="utf-8") as handle:
         for sequence, (elapsed, topic, timestamp, payload) in enumerate(

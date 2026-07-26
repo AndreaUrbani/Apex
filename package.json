@@ -1,7 +1,17 @@
 {
   "name": "apex-live-dashboard",
   "version": "0.1.0",
+  "description": "A local-first, race-only Formula 1 timing wall.",
   "private": true,
+  "license": "MIT",
+  "packageManager": "pnpm@11.9.0",
+  "keywords": [
+    "formula-1",
+    "live-timing",
+    "dashboard",
+    "fastapi",
+    "react"
+  ],
   "engines": {
     "node": ">=22.13.0"
   },
@@ -13,7 +23,7 @@
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next"
   },
   "dependencies": {
-    "next": "16.2.6",
+    "next": "16.2.11",
     "react": "19.2.6",
     "react-dom": "19.2.6"
   },

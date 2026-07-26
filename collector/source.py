@@ -23,7 +23,10 @@ TOPICS = [
     "DriverList",
     "TimingData",
     "TimingAppData",
+    "TimingStats",
+    "SessionData",
     "RaceControlMessages",
+    "TeamRadio",
     "WeatherData",
     "TopThree",
     "Heartbeat",
@@ -65,6 +68,7 @@ class LiveTimingSource:
         self.reconnect_max = reconnect_max
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        self._force_reconnect = threading.Event()
         self._main_loop: asyncio.AbstractEventLoop | None = None
         self.last_error: str | None = None
 
@@ -77,6 +81,14 @@ class LiveTimingSource:
 
     def stop(self) -> None:
         self._stop.set()
+
+    def request_reconnect(self) -> bool:
+        """Ask the source thread to replace a silent live connection."""
+        if not self._thread or not self._thread.is_alive() or self._stop.is_set():
+            return False
+        already_requested = self._force_reconnect.is_set()
+        self._force_reconnect.set()
+        return not already_requested
 
     def _notify(self, coroutine: Awaitable[None]):
         if self._main_loop and not self._main_loop.is_closed():
@@ -111,6 +123,9 @@ class LiveTimingSource:
         self._notify(self.status_handler("offline", None))
 
     async def _stream_once(self) -> None:
+        # A reconnect request belongs to the connection that was active when
+        # it was raised. Do not carry it into a replacement connection.
+        self._force_reconnect.clear()
         session = requests.Session()
         session.headers.update(
             {
@@ -161,6 +176,11 @@ class LiveTimingSource:
                 await asyncio.wrap_future(status)
 
             while not self._stop.is_set():
+                if self._force_reconnect.is_set():
+                    self._force_reconnect.clear()
+                    raise ConnectionError(
+                        "Local watchdog requested reconnect after live-data timeout"
+                    )
                 try:
                     raw = await asyncio.wait_for(socket.recv(), timeout=1)
                 except asyncio.TimeoutError:

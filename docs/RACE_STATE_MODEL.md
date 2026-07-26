@@ -48,3 +48,14 @@ There is no demo fallback. Missing or incompatible source data produces an
 explicit waiting, locked, stale, or offline state. The diagnostic report records
 session identity, display policy, race state, driver notices, topic counts, and
 recent source transitions for incident handoff.
+
+## Last completed race
+
+In live mode, a complete Race with a valid classification is persisted locally.
+The API serves that immutable final snapshot across restarts while the upstream
+feed is inactive or still points to the completed weekend.
+
+The snapshot is released when a different meeting reports FP1 as started. A
+later session from the different meeting also proves that the new weekend has
+already started and releases it immediately. Demo and replay never overwrite
+the live final snapshot.

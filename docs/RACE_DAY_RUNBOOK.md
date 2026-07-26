@@ -1,5 +1,8 @@
 # Race day runbook
 
+Per la procedura completa, inclusi demo, reset, significato degli stati e
+timeline pre-gara, vedere [`GUIDA_OPERATIVA.md`](GUIDA_OPERATIVA.md).
+
 ## Tonight: three-minute confidence test
 
 1. Run `./scripts/check-live-source.py`.
@@ -7,17 +10,21 @@
    all required topics.
    Before the Grand Prix, `LOCKED_UNTIL_RACE` is the correct display policy.
    `LapCount` may appear in `race_topics_pending` until the Race session exists.
-3. Run `./scripts/start-test.sh`.
-4. Open `http://localhost:3000`.
-5. Confirm the badge says `LOCAL REPLAY`, the race bar says `GREEN FLAG`, the
-   table contains real drivers and status tags, all three sector groups contain
-   colored mini-sector bars, and weather/Race Control are populated.
-6. Stop the test with `Ctrl+C`.
+   `TeamRadio` should normally appear in `feature_topics_ready`; if it is
+   pending, timing can still start and the radio tab will wait.
+3. Do not run a full-race replay. The automated parser and production build
+   checks are sufficient tonight.
+4. If a visual confidence check is needed, run `./scripts/start-test.sh`, open
+   `http://localhost:3000`, verify one populated timing screen, then stop it
+   immediately with `Ctrl+C`.
 
-## Sunday 26 July 2026
+For a full UI scenario check without replaying a real race, run
+`./scripts/start-demo.sh`. The synthetic ten-lap flow is isolated and visibly
+labelled `DEMO SIMULATION`; stop it before starting the live collector.
 
-The Hungarian Grand Prix starts at **15:00 Europe/Rome** (13:00 UTC). Start the
-collector by **14:30**.
+## Race day
+
+Start the collector at least 30 minutes before the published race start.
 
 1. Connect the Mac to power and a stable network.
 2. Confirm at least 2 GB of free disk space.
@@ -33,6 +40,11 @@ collector by **14:30**.
 10. Confirm at least one real driver row appears when TimingData starts.
 11. Open `SYSTEM LOG` once and confirm `FEED HEALTH` is `HEALTHY` and the log
     contains `RACE_MODE_ENABLED`.
+12. Open `TEAM RADIO`. The counter may remain `0` until Formula 1 publishes the
+    first capture; when it changes, play one clip and confirm official audio.
+13. Confirm the circuit card name matches `circuit_name` from the preflight and
+    says `GEOJSON REFERENCE · NO LIVE DOTS`.
+14. Confirm the historical card says `NOT A PREDICTION`.
 
 If the dashboard says `SOURCE OFFLINE`, do not trust the table: there is no demo
 fallback. Keep the backend terminal visible and inspect its latest connection
@@ -44,6 +56,8 @@ error.
 - Watch source badge, message count, last update, and recorder status.
 - The current race MVP displays with zero artificial delay.
 - `RACE MODE ONLY` during Practice, Qualifying, or Sprint is intentional.
+- Team Radio clips can arrive later than the related on-track moment.
+- The free feed supplies Team Radio audio but no transcript.
 - Note the time of any visible mismatch or disconnect.
 
 ## If something goes wrong
@@ -62,7 +76,8 @@ error.
 
 The report is the fastest handoff because it includes source transitions,
 stale/recovery events, the latest upstream error, active topics, driver count,
-session state, and the exact local paths of the evidence files.
+Team Radio capture count, session state, and the exact local paths of the
+evidence files.
 
 ## After the session
 

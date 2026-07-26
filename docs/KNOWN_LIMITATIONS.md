@@ -19,9 +19,10 @@ Official static `jsonStream` files remain accessible for completed sessions and 
 The dashboard is race-only. Practice, qualifying, and sprint sessions are
 deliberately locked and their TimingData is not ingested.
 
-The dashboard has no synthetic fallback and no map. If the anonymous source is
-offline or has not selected the Race session, the UI says so instead of showing
-invented timing.
+The dashboard has no synthetic fallback in live mode. If the anonymous source
+is offline or has not selected the Race session, the UI says so instead of
+showing invented timing. Circuit geometry is a static reference model; it does
+not contain live driver positions.
 
 Mini-sector availability is upstream-dependent. The UI preserves every segment
 published by Formula 1's TimingData feed, but a segment can remain neutral or

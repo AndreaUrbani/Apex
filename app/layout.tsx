@@ -23,8 +23,8 @@ export async function generateMetadata(): Promise<Metadata> {
       images: [
         {
           url: "/og-timing-wall.png",
-          width: 1672,
-          height: 941,
+          width: 1280,
+          height: 720,
           alt: "Apex Live timing wall",
         },
       ],

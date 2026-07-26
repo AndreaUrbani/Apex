@@ -19,6 +19,7 @@ def iter_messages(batch: dict[str, Any]) -> Iterator[tuple[str, Any, str | None]
 class StateNormalizer:
     def __init__(self):
         self._race_control_seen: set[tuple[Any, Any]] = set()
+        self._team_radio_seen: set[tuple[Any, Any, Any]] = set()
         self.state: dict[str, Any] = {
             "connection": {"status": "connecting", "message_count": 0, "last_update": None},
             "recorder": {"active": False, "file": None},
@@ -26,9 +27,14 @@ class StateNormalizer:
                 "name": "Waiting for live session",
                 "meeting": None,
                 "location": None,
+                "country": None,
+                "circuit_key": None,
+                "circuit_name": None,
+                "year": None,
                 "lap": 0,
                 "total_laps": 0,
                 "type": None,
+                "path": None,
                 "status": "Inactive",
                 "is_race": None,
                 "track_status": "UNKNOWN",
@@ -49,6 +55,14 @@ class StateNormalizer:
             "weather": {},
             "drivers": {},
             "race_control": [],
+            "team_radio": [],
+            "context": {
+                "status": "waiting",
+                "reason": "Waiting for session circuit metadata",
+                "circuit": {},
+                "history": {"status": "waiting"},
+                "championship": {"status": "waiting"},
+            },
             "topics": {},
         }
 
@@ -75,6 +89,8 @@ class StateNormalizer:
     def _apply_topic(self, topic: str, payload: Any, timestamp: str | None) -> None:
         if topic == "SessionInfo" and isinstance(payload, dict):
             meeting = payload.get("Meeting") or {}
+            circuit = meeting.get("Circuit") or {}
+            country = meeting.get("Country") or {}
             session_type = payload.get("Type")
             session_name = payload.get("Name")
             self.state["session"]["name"] = (
@@ -91,6 +107,29 @@ class StateNormalizer:
             self.state["session"]["location"] = (
                 meeting.get("Location") or self.state["session"]["location"]
             )
+            self.state["session"]["country"] = (
+                country.get("Name")
+                or country.get("Code")
+                or self.state["session"]["country"]
+            )
+            if circuit.get("Key") is not None:
+                self.state["session"]["circuit_key"] = circuit["Key"]
+            self.state["session"]["circuit_name"] = (
+                circuit.get("ShortName")
+                or circuit.get("Name")
+                or self.state["session"]["circuit_name"]
+            )
+            if payload.get("Path"):
+                self.state["session"]["path"] = payload["Path"]
+                year_match = re.match(r"^(\d{4})(?:/|$)", str(payload["Path"]))
+                if year_match:
+                    self.state["session"]["year"] = int(year_match.group(1))
+            if payload.get("Year") is not None:
+                self.state["session"]["year"] = self._positive_int(payload["Year"])
+            if self.state["session"]["year"] is None and payload.get("StartDate"):
+                year_match = re.match(r"^(\d{4})", str(payload["StartDate"]))
+                if year_match:
+                    self.state["session"]["year"] = int(year_match.group(1))
             if session_type is not None:
                 was_race = self.state["session"].get("is_race")
                 self.state["session"]["type"] = session_type
@@ -112,6 +151,7 @@ class StateNormalizer:
                 "TimingData",
                 "TimingAppData",
                 "RaceControlMessages",
+                "TeamRadio",
             }
             and self.state["session"]["is_race"] is not True
         ):
@@ -162,7 +202,10 @@ class StateNormalizer:
                         current["code"] = code
                     if "TeamName" in driver:
                         current["team"] = driver["TeamName"] or ""
-                    if "TeamColour" in driver:
+                    team_name = driver.get("TeamName") or current.get("team") or ""
+                    if "audi" in str(team_name).strip().lower():
+                        current["team_color"] = "#C4C8CE"
+                    elif "TeamColour" in driver:
                         current["team_color"] = f"#{driver['TeamColour'] or '777777'}"
         elif topic == "TimingData" and isinstance(payload, dict):
             if self.state["session"]["is_race"] is False:
@@ -221,11 +264,11 @@ class StateNormalizer:
                             last_lap["PersonalFastest"]
                         )
                 current["lapped_laps"] = self._lapped_laps(current.get("gap"))
-                progress = self._microsector_progress(timing)
-                if progress is not None:
-                    current["progress"] = progress
                 if "Sectors" in timing:
                     self._merge_sectors(current, timing["Sectors"])
+                progress = self._microsector_progress(current.get("sectors"))
+                if progress is not None:
+                    current["progress"] = progress
         elif topic == "TimingAppData" and isinstance(payload, dict):
             if self.state["session"]["is_race"] is False:
                 return
@@ -279,6 +322,32 @@ class StateNormalizer:
                 )
             self.state["race_control"] = self.state["race_control"][-40:]
             self._refresh_race_phase()
+        elif topic == "TeamRadio" and isinstance(payload, dict):
+            captures = payload.get("Captures") or {}
+            values = captures.values() if isinstance(captures, dict) else captures
+            for capture in values:
+                if not isinstance(capture, dict):
+                    continue
+                event_time = capture.get("Utc") or timestamp
+                driver_number = capture.get("RacingNumber")
+                path = capture.get("Path")
+                key = (event_time, driver_number, path)
+                if key in self._team_radio_seen:
+                    continue
+                self._team_radio_seen.add(key)
+                audio_url = self._team_radio_url(path)
+                if not audio_url:
+                    continue
+                self.state["team_radio"].append(
+                    {
+                        "timestamp": event_time,
+                        "driver_number": str(driver_number or ""),
+                        "path": path,
+                        "audio_url": audio_url,
+                    }
+                )
+            # Keep the complete race timeline: captures are small metadata
+            # records and the user must be able to revisit every published clip.
 
     @staticmethod
     def _value(value: Any) -> Any:
@@ -302,6 +371,23 @@ class StateNormalizer:
             return 0
         match = re.search(r"(\d+)\s*(?:L|LAP)", str(value).upper())
         return int(match.group(1)) if match else 0
+
+    def _team_radio_url(self, path: Any) -> str | None:
+        session_path = str(self.state["session"].get("path") or "").strip("/")
+        capture_path = str(path or "").strip("/")
+        if (
+            not session_path
+            or not capture_path
+            or "://" in session_path
+            or "://" in capture_path
+            or ".." in session_path
+            or ".." in capture_path
+        ):
+            return None
+        return (
+            "https://livetiming.formula1.com/static/"
+            f"{session_path}/{capture_path}"
+        )
 
     def _refresh_race_phase(self) -> None:
         race = self.state["race"]
@@ -382,7 +468,9 @@ class StateNormalizer:
         self.state["weather"] = {}
         self.state["drivers"] = {}
         self.state["race_control"] = []
+        self.state["team_radio"] = []
         self._race_control_seen.clear()
+        self._team_radio_seen.clear()
 
     def _apply_race_control_event(
         self,
@@ -624,54 +712,28 @@ class StateNormalizer:
         notices.pop(key, None)
 
     @staticmethod
-    def _microsector_progress(timing: dict[str, Any]) -> float | None:
+    def _microsector_progress(sectors: Any) -> float | None:
         """Estimate lap progress from public mini-sector updates (not GPS)."""
-        sector_sizes = (7, 9, 6)
         candidates: list[int] = []
-        sectors = timing.get("Sectors") or {}
-        sector_items = enumerate(sectors) if isinstance(sectors, list) else sectors.items()
-        for sector_key, sector in sector_items:
+        if not isinstance(sectors, list):
+            return None
+        offset = 0
+        for sector in sectors:
             if not isinstance(sector, dict):
                 continue
-            try:
-                sector_index = int(sector_key)
-            except (TypeError, ValueError):
-                continue
-            if sector_index >= len(sector_sizes):
-                continue
-            offset = sum(sector_sizes[:sector_index])
-            segments = sector.get("Segments") or {}
-            segment_items = (
-                enumerate(segments) if isinstance(segments, list) else segments.items()
-            )
-            for segment_key, segment in segment_items:
-                if not isinstance(segment, dict) or not segment.get("Status"):
-                    continue
-                try:
-                    candidates.append(offset + int(segment_key))
-                except (TypeError, ValueError):
-                    continue
+            segments = sector.get("segments") or []
+            for segment_index, status in enumerate(segments):
+                if status:
+                    candidates.append(offset + segment_index)
+            offset += len(segments)
         if not candidates:
             return None
-        return round((max(candidates) + 1) / sum(sector_sizes), 4)
+        return round((max(candidates) + 1) / offset, 4) if offset else None
 
     @staticmethod
     def _merge_sectors(driver: dict[str, Any], update: Any) -> None:
         """Merge full and partial public sector/mini-sector updates."""
-        sector_sizes = (7, 9, 6)
-        sectors = driver.setdefault(
-            "sectors",
-            [
-                {
-                    "value": None,
-                    "status": 0,
-                    "overall_fastest": False,
-                    "personal_fastest": False,
-                    "segments": [0] * size,
-                }
-                for size in sector_sizes
-            ],
-        )
+        sectors = driver.setdefault("sectors", [])
         if not isinstance(update, (dict, list)):
             return
         items = enumerate(update) if isinstance(update, list) else update.items()
@@ -682,8 +744,18 @@ class StateNormalizer:
                 sector_index = int(sector_key)
             except (TypeError, ValueError):
                 continue
-            if sector_index < 0 or sector_index >= len(sector_sizes):
+            if sector_index < 0:
                 continue
+            while len(sectors) <= sector_index:
+                sectors.append(
+                    {
+                        "value": None,
+                        "status": 0,
+                        "overall_fastest": False,
+                        "personal_fastest": False,
+                        "segments": [],
+                    }
+                )
             sector = sectors[sector_index]
             field_map = {
                 "Value": "value",
@@ -709,7 +781,9 @@ class StateNormalizer:
                     segment_index = int(segment_key)
                 except (TypeError, ValueError):
                     continue
-                if 0 <= segment_index < sector_sizes[sector_index]:
+                if segment_index >= 0:
+                    while len(sector["segments"]) <= segment_index:
+                        sector["segments"].append(0)
                     sector["segments"][segment_index] = segment_update["Status"]
 
     def snapshot(self) -> dict[str, Any]:

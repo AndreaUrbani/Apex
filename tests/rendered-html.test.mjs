@@ -31,11 +31,15 @@ test("server-renders the Apex Live dashboard shell", async () => {
   assert.match(html, /<title>Apex Live — Formula Racing Dashboard<\/title>/i);
   assert.match(html, /Apex Live/i);
   assert.match(html, /Sectors \/ Mini Sectors/i);
+  assert.match(html, /<span>BEST<\/span><span>LAST<\/span>/i);
   assert.match(html, /Weather/i);
   assert.match(html, /Race Control/i);
   assert.match(html, /System Log/i);
-  assert.match(html, /Real data only/i);
-  assert.match(html, /Hungarian Grand Prix/i);
+  assert.match(html, /Display delay in seconds/i);
+  assert.match(html, /CHAMP\./i);
+  assert.match(html, /No demo fallback/i);
+  assert.match(html, /Waiting for meeting/i);
+  assert.doesNotMatch(html, /Hungarian Grand Prix|Hungaroring/i);
   assert.doesNotMatch(html, /Broadcast sync|Demo feed|track-stage/i);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton/i);
 });

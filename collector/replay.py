@@ -17,12 +17,14 @@ class ReplaySource:
         status_handler: Callable[[str, str | None], Awaitable[None]],
         speed: float = 1.0,
         loop: bool = True,
+        status: str = "replay",
     ):
         self.path = path
         self.handler = handler
         self.status_handler = status_handler
         self.speed = max(0.1, speed)
         self.loop = loop
+        self.status = status
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._main_loop: asyncio.AbstractEventLoop | None = None
@@ -49,12 +51,13 @@ class ReplaySource:
         return None
 
     def _run_forever(self) -> None:
+        completed = False
         try:
             envelopes = self._load()
             if not envelopes:
                 raise ValueError(f"Replay is empty: {self.path}")
             while not self._stop.is_set():
-                self._notify(self.status_handler("replay", None))
+                self._notify(self.status_handler(self.status, None))
                 previous: datetime | None = None
                 for envelope in envelopes:
                     if self._stop.is_set():
@@ -69,12 +72,14 @@ class ReplaySource:
                     if submitted:
                         submitted.result(timeout=10)
                 if not self.loop:
+                    completed = not self._stop.is_set()
                     break
         except Exception as error:
             self.last_error = f"{type(error).__name__}: {error}"
             self._notify(self.status_handler("source_unavailable", self.last_error))
         finally:
-            self._notify(self.status_handler("offline", self.last_error))
+            terminal_status = self.status if completed else "offline"
+            self._notify(self.status_handler(terminal_status, self.last_error))
 
     def _load(self) -> list[dict[str, Any]]:
         with gzip.open(self.path, "rt", encoding="utf-8") as handle:

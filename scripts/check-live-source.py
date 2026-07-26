@@ -4,6 +4,7 @@
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from urllib.parse import urlencode
@@ -34,9 +35,11 @@ REQUIRED_TOPICS = {
     "RaceControlMessages",
 }
 RACE_ONLY_TOPICS = {"LapCount"}
+FEATURE_TOPICS = {"TeamRadio", "TimingStats", "SessionData"}
 TOPICS = sorted(
     REQUIRED_TOPICS
     | RACE_ONLY_TOPICS
+    | FEATURE_TOPICS
     | {
         "SessionStatus",
         "ExtrapolatedClock",
@@ -100,6 +103,12 @@ async def preflight() -> dict:
         if missing:
             raise RuntimeError(f"Subscribed, but initial snapshot misses: {', '.join(missing)}")
         session_info = result.get("SessionInfo") or {}
+        meeting_info = session_info.get("Meeting") or {}
+        circuit_info = meeting_info.get("Circuit") or {}
+        year_match = re.match(
+            r"^(\d{4})",
+            str(session_info.get("Path") or session_info.get("StartDate") or ""),
+        )
         session_type = session_info.get("Type")
         session_name = session_info.get("Name")
         race_session = (
@@ -107,7 +116,9 @@ async def preflight() -> dict:
             and str(session_name or "").lower() == "race"
         )
         timing_lines = (result.get("TimingData") or {}).get("Lines") or {}
+        radio_captures = (result.get("TeamRadio") or {}).get("Captures") or {}
         race_topics_pending = sorted(RACE_ONLY_TOPICS - set(result))
+        feature_topics_pending = sorted(FEATURE_TOPICS - set(result))
         if race_session and race_topics_pending:
             raise RuntimeError(
                 "Race session is active, but initial snapshot misses: "
@@ -122,9 +133,16 @@ async def preflight() -> dict:
             "display_policy": (
                 "RACE_ENABLED" if race_session else "LOCKED_UNTIL_RACE"
             ),
-            "meeting": (session_info.get("Meeting") or {}).get("Name"),
+            "meeting": meeting_info.get("Name"),
+            "location": meeting_info.get("Location"),
+            "circuit_key": circuit_info.get("Key"),
+            "circuit_name": circuit_info.get("ShortName") or circuit_info.get("Name"),
+            "season": int(year_match.group(1)) if year_match else None,
             "drivers": len(timing_lines),
             "driver_directory": len(result.get("DriverList") or {}),
+            "team_radio_captures": len(radio_captures),
+            "feature_topics_ready": sorted(FEATURE_TOPICS & set(result)),
+            "feature_topics_pending": feature_topics_pending,
             "required_topics": sorted(REQUIRED_TOPICS),
             "race_topics_ready": not race_topics_pending,
             "race_topics_pending": race_topics_pending,

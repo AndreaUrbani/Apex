@@ -50,6 +50,12 @@ type ApiDriver = {
 };
 
 type Snapshot = {
+  archive?: {
+    status?: "last_completed_race";
+    saved_at?: string;
+    meeting_identity?: string;
+    reason?: string;
+  };
   connection?: {
     status?: string;
     message_count?: number;
@@ -62,6 +68,10 @@ type Snapshot = {
     name?: string;
     meeting?: string;
     location?: string;
+    country?: string;
+    circuit_key?: string | number | null;
+    circuit_name?: string | null;
+    year?: number | null;
     lap?: number;
     total_laps?: number;
     type?: string | null;
@@ -99,10 +109,91 @@ type Snapshot = {
     driver_number?: string;
     message?: string;
   }>;
+  team_radio?: Array<{
+    timestamp?: string;
+    driver_number?: string;
+    path?: string;
+    audio_url?: string;
+  }>;
+  context?: {
+    status?: "waiting" | "ready" | "unavailable";
+    reason?: string | null;
+    circuit?: {
+      key?: string | number | null;
+      name?: string | null;
+      location?: string | null;
+      length_m?: number | null;
+      opened?: number | null;
+      first_gp?: number | null;
+      points?: number[][];
+      bounds?: {
+        min_x?: number;
+        max_x?: number;
+        min_y?: number;
+        max_y?: number;
+      };
+      source?: {
+        name?: string;
+        license?: string;
+        url?: string;
+      };
+    };
+    history?: {
+      status?: "waiting" | "loading" | "ready" | "unavailable";
+      reason?: string | null;
+      period?: { from?: number; to?: number; races?: number };
+      aggregates?: {
+        pole_wins?: {
+          wins?: number;
+          sample?: number;
+          percentage?: number | null;
+        };
+        average_winner_grid?: number | null;
+        most_successful_winner?: { name?: string; wins?: number };
+        leader_conversion?: Record<
+          string,
+          {
+            fraction?: number;
+            wins?: number;
+            sample?: number;
+            percentage?: number | null;
+          }
+        >;
+      };
+    };
+    championship?: {
+      status?: "waiting" | "loading" | "ready" | "unavailable";
+      reason?: string | null;
+      season?: number;
+      round?: number;
+      baseline_round?: number;
+      points_system?: number[];
+      drivers?: Array<{
+        position?: number | null;
+        points?: number;
+        wins?: number;
+        driver_id?: string;
+        number?: string;
+        code?: string;
+        name?: string;
+        constructor_id?: string;
+        constructor_name?: string;
+      }>;
+      constructors?: Array<{
+        position?: number | null;
+        points?: number;
+        wins?: number;
+        constructor_id?: string;
+        name?: string;
+      }>;
+      source?: { name?: string; url?: string };
+    };
+  };
   playback?: {
     delay_seconds?: number;
     buffer_available_seconds?: number;
     ready?: boolean;
+    static_final?: boolean;
   };
   diagnostics?: {
     health?: "starting" | "waiting" | "healthy" | "warning" | "critical";
@@ -125,7 +216,10 @@ type Snapshot = {
 const SOCKET_URL = "ws://127.0.0.1:8000/ws";
 const REPORT_URL = "http://127.0.0.1:8000/diagnostics/report";
 const DOWNLOAD_URL = "http://127.0.0.1:8000/diagnostics/download";
-const SECTOR_SIZES = [7, 9, 6];
+const HUNGARORING_OFFICIAL_MAP =
+  "https://media.formula1.com/image/upload/c_lfill,w_3392/q_auto/v1740000001/fom-website/2026/Hungary/2026trackhungaroringdetailed.webp";
+const HUNGARORING_OFFICIAL_GUIDE =
+  "https://www.formula1.com/en/latest/article/circuit-guide-everything-you-need-to-know-about-the-hungaroring.4ddtLbzLWLRjli7Y793jqh";
 
 function numeric(value: unknown, fallback = 999) {
   const parsed = Number(value);
@@ -135,6 +229,191 @@ function numeric(value: unknown, fallback = 999) {
 function text(value: unknown, fallback = "—") {
   if (value === null || value === undefined || value === "") return fallback;
   return String(value);
+}
+
+function normalizedName(value: unknown) {
+  return text(value, "")
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]/g, "");
+}
+
+function projectedPointsScale(
+  lap: number,
+  totalLaps: number,
+  chequered: boolean,
+) {
+  if (!chequered || totalLaps <= 0) {
+    return [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
+  }
+  const fraction = lap / totalLaps;
+  if (fraction < 0.25) return [6, 4, 3, 2, 1];
+  if (fraction < 0.5) return [13, 10, 8, 6, 5, 4, 3, 2, 1];
+  if (fraction < 0.75) return [19, 14, 12, 10, 8, 6, 4, 3, 2, 1];
+  return [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
+}
+
+function championshipProjection(
+  context: Snapshot["context"],
+  liveDrivers: ApiDriver[],
+  lap: number,
+  totalLaps: number,
+  chequered: boolean,
+) {
+  const championship = context?.championship;
+  if (championship?.status !== "ready") return null;
+
+  const pointsScale = projectedPointsScale(lap, totalLaps, chequered);
+  const liveByCode = new Map(
+    liveDrivers
+      .filter((driver) => driver.code)
+      .map((driver) => [String(driver.code).toUpperCase(), driver]),
+  );
+  const liveByNumber = new Map(
+    liveDrivers
+      .filter((driver) => driver.number)
+      .map((driver) => [String(driver.number), driver]),
+  );
+  const baselineDrivers = championship.drivers ?? [];
+  const matchedNumbers = new Set<string>();
+
+  const projectedDrivers = baselineDrivers.map((driver) => {
+    const live =
+      liveByCode.get(String(driver.code ?? "").toUpperCase()) ??
+      liveByNumber.get(String(driver.number ?? ""));
+    if (live?.number) matchedNumbers.add(String(live.number));
+    const racePosition = numeric(live?.position, 0);
+    const racePoints =
+      racePosition > 0 ? (pointsScale[racePosition - 1] ?? 0) : 0;
+    return {
+      id: driver.driver_id ?? driver.code ?? driver.number ?? driver.name,
+      code: driver.code ?? live?.code ?? driver.number ?? "—",
+      name: driver.name ?? driver.code ?? "Unknown driver",
+      number: driver.number ?? live?.number,
+      constructorId: driver.constructor_id,
+      constructorName: driver.constructor_name ?? live?.team ?? "Unknown team",
+      previousPosition: numeric(driver.position, 999),
+      previousPoints: numeric(driver.points, 0),
+      racePosition,
+      racePoints,
+      wins: numeric(driver.wins, 0) + (racePosition === 1 ? 1 : 0),
+      totalPoints: numeric(driver.points, 0) + racePoints,
+    };
+  });
+
+  for (const live of liveDrivers) {
+    if (!live.number || matchedNumbers.has(String(live.number))) continue;
+    const racePosition = numeric(live.position, 0);
+    const racePoints =
+      racePosition > 0 ? (pointsScale[racePosition - 1] ?? 0) : 0;
+    projectedDrivers.push({
+      id: live.number,
+      code: live.code ?? live.number,
+      name: live.code ?? `#${live.number}`,
+      number: live.number,
+      constructorId: undefined,
+      constructorName: live.team ?? "Unknown team",
+      previousPosition: 999,
+      previousPoints: 0,
+      racePosition,
+      racePoints,
+      wins: racePosition === 1 ? 1 : 0,
+      totalPoints: racePoints,
+    });
+  }
+
+  projectedDrivers.sort(
+    (left, right) =>
+      right.totalPoints - left.totalPoints ||
+      right.wins - left.wins ||
+      left.previousPosition - right.previousPosition,
+  );
+
+  const constructorRows = (championship.constructors ?? []).map(
+    (constructor) => ({
+      id: constructor.constructor_id ?? constructor.name,
+      name: constructor.name ?? "Unknown team",
+      previousPosition: numeric(constructor.position, 999),
+      previousPoints: numeric(constructor.points, 0),
+      racePoints: 0,
+      wins: numeric(constructor.wins, 0),
+      totalPoints: numeric(constructor.points, 0),
+    }),
+  );
+  const constructorById = new Map(
+    constructorRows.map((constructor) => [constructor.id, constructor]),
+  );
+
+  for (const driver of projectedDrivers) {
+    let constructor = driver.constructorId
+      ? constructorById.get(driver.constructorId)
+      : undefined;
+    if (!constructor) {
+      const target = normalizedName(driver.constructorName);
+      constructor = constructorRows.find((candidate) => {
+        const current = normalizedName(candidate.name);
+        return (
+          target === current ||
+          (target && current && (target.includes(current) || current.includes(target)))
+        );
+      });
+    }
+    if (!constructor) {
+      constructor = {
+        id: driver.constructorName,
+        name: driver.constructorName,
+        previousPosition: 999,
+        previousPoints: 0,
+        racePoints: 0,
+        wins: 0,
+        totalPoints: 0,
+      };
+      constructorRows.push(constructor);
+      constructorById.set(constructor.id, constructor);
+    }
+    constructor.racePoints += driver.racePoints;
+    constructor.totalPoints += driver.racePoints;
+    if (driver.racePosition === 1) constructor.wins += 1;
+  }
+
+  constructorRows.sort(
+    (left, right) =>
+      right.totalPoints - left.totalPoints ||
+      right.wins - left.wins ||
+      left.previousPosition - right.previousPosition,
+  );
+
+  const driverLeaderPoints = projectedDrivers[0]?.totalPoints ?? 0;
+  const constructorLeaderPoints = constructorRows[0]?.totalPoints ?? 0;
+
+  return {
+    season: championship.season,
+    round: championship.round,
+    pointsScale,
+    drivers: projectedDrivers.map((driver, index) => ({
+      ...driver,
+      position: index + 1,
+      pointsBehindLeader: Math.max(
+        0,
+        driverLeaderPoints - driver.totalPoints,
+      ),
+      change:
+        driver.previousPosition === 999
+          ? 0
+          : driver.previousPosition - (index + 1),
+    })),
+    constructors: constructorRows.map((constructor, index) => ({
+      ...constructor,
+      position: index + 1,
+      pointsBehindLeader: Math.max(
+        0,
+        constructorLeaderPoints - constructor.totalPoints,
+      ),
+      change:
+        constructor.previousPosition === 999
+          ? 0
+          : constructor.previousPosition - (index + 1),
+    })),
+  };
 }
 
 function clock(value?: string) {
@@ -219,6 +498,203 @@ function WeatherItem({
       <b>{value ? `${value}${suffix}` : "—"}</b>
     </div>
   );
+}
+
+function CircuitModel({ context }: { context?: Snapshot["context"] }) {
+  const circuit = context?.circuit;
+  const points = circuit?.points ?? [];
+  const bounds = circuit?.bounds;
+  const isHungaroring =
+    context?.status === "ready" &&
+    text(circuit?.name).toLowerCase().includes("hungaroring");
+  const geometryReady =
+    context?.status === "ready" &&
+    points.length >= 3 &&
+    bounds?.min_x !== undefined &&
+    bounds.max_x !== undefined &&
+    bounds.min_y !== undefined &&
+    bounds.max_y !== undefined;
+
+  if (isHungaroring) {
+    return (
+      <section className="rail-section circuit-model">
+        <header className="circuit-heading">
+          <div>
+            <span>OFFICIAL F1 CIRCUIT MAP</span>
+            <h2>{text(circuit?.name, "HUNGARORING")}</h2>
+          </div>
+          <b>14 TURNS</b>
+        </header>
+        <div className="circuit-stage circuit-stage-official">
+          {/* eslint-disable-next-line @next/next/no-img-element -- preserve official F1 artwork without transformation */}
+          <img
+            src={HUNGARORING_OFFICIAL_MAP}
+            alt="Official Formula 1 Hungaroring circuit map with turns 1 through 14"
+          />
+        </div>
+        <footer className="circuit-meta">
+          <span>4.381 KM · 14 TURNS</span>
+          <a
+            href={HUNGARORING_OFFICIAL_GUIDE}
+            target="_blank"
+            rel="noreferrer"
+          >
+            SOURCE: FORMULA 1
+          </a>
+        </footer>
+      </section>
+    );
+  }
+
+  if (!geometryReady || !bounds) {
+    return (
+      <section className="rail-section circuit-model circuit-model-unavailable">
+        <header className="circuit-heading">
+          <div>
+            <span>CIRCUIT MODEL</span>
+            <h2>{text(circuit?.name, "WAITING FOR CIRCUIT")}</h2>
+          </div>
+          <b>AUTO</b>
+        </header>
+        <div>
+          <strong>NO MATCHED GEOMETRY</strong>
+          <span>
+            {text(context?.reason, "Waiting for SessionInfo circuit metadata")}
+          </span>
+        </div>
+      </section>
+    );
+  }
+
+  const rawWidth = bounds.max_x - bounds.min_x;
+  const rawHeight = bounds.max_y - bounds.min_y;
+  const padding = Math.max(rawWidth, rawHeight) * 0.07;
+  const minX = bounds.min_x - padding;
+  const minY = bounds.min_y - padding;
+  const width = rawWidth + padding * 2;
+  const height = rawHeight + padding * 2;
+  const path = points
+    .map((point, index) => {
+      const [x, y] = point;
+      return `${index === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const lengthLabel = circuit?.length_m
+    ? `${(circuit.length_m / 1000).toFixed(3)} KM`
+    : "LENGTH N/A";
+
+  return (
+    <section className="rail-section circuit-model">
+      <header className="circuit-heading">
+        <div>
+          <span>AUTO-SELECTED CIRCUIT</span>
+          <h2>{text(circuit?.name, "CURRENT CIRCUIT")}</h2>
+        </div>
+        <b>TRACK MODEL</b>
+      </header>
+      <div className="circuit-stage">
+        <svg
+          viewBox={`${minX} ${minY} ${width} ${height}`}
+          role="img"
+          aria-label={`${text(circuit?.name, "Current circuit")} reference layout`}
+        >
+          <path
+            className="circuit-shadow"
+            d={`${path} Z`}
+            vectorEffect="non-scaling-stroke"
+          />
+          <path
+            className="circuit-edge"
+            d={`${path} Z`}
+            vectorEffect="non-scaling-stroke"
+          />
+          <path
+            className="circuit-line"
+            d={`${path} Z`}
+            vectorEffect="non-scaling-stroke"
+          />
+        </svg>
+        <span className="circuit-static-label">
+          GEOJSON REFERENCE · NO LIVE DOTS
+        </span>
+      </div>
+      <footer className="circuit-meta">
+        <span>{lengthLabel}</span>
+        <span>
+          {points.length} POINTS · FIRST GP {text(circuit?.first_gp)}
+        </span>
+      </footer>
+    </section>
+  );
+}
+
+function historicalInsight(
+  context: Snapshot["context"],
+  lap: number,
+  totalLaps: number,
+  leader?: string,
+) {
+  const history = context?.history;
+  const circuitName = text(context?.circuit?.name, "this circuit");
+  const period = history?.period;
+  const sampleLabel =
+    period?.races && period.from && period.to
+      ? `${period.races} RACES · ${period.from}–${period.to}`
+      : "HISTORICAL SAMPLE LOADING";
+  const aggregates = history?.aggregates;
+  if (history?.status !== "ready" || !aggregates) {
+    return {
+      ready: false,
+      eyebrow: "CIRCUIT HISTORY",
+      value: "—",
+      title:
+        history?.status === "unavailable"
+          ? "Historical context unavailable"
+          : "Loading circuit history",
+      body: text(
+        history?.reason,
+        `Preparing a circuit-specific sample for ${circuitName}.`,
+      ),
+      sample: "NO STALE CIRCUIT DATA DISPLAYED",
+    };
+  }
+
+  const progress = totalLaps > 0 ? lap / totalLaps : 0;
+  const checkpoints = Object.entries(
+    aggregates.leader_conversion ?? {},
+  )
+    .filter(([, stat]) => stat.percentage !== null && stat.percentage !== undefined)
+    .sort(
+      ([, left], [, right]) =>
+        numeric(right.fraction, 0) - numeric(left.fraction, 0),
+    );
+  const activeCheckpoint = checkpoints.find(
+    ([, stat]) => progress >= numeric(stat.fraction, 2),
+  );
+  if (activeCheckpoint) {
+    const [, stat] = activeCheckpoint;
+    const checkpointLap = Math.max(
+      1,
+      Math.round(totalLaps * numeric(stat.fraction, 0)),
+    );
+    return {
+      ready: true,
+      eyebrow: `LEADER AFTER LAP ${checkpointLap}`,
+      value: `${stat.percentage}%`,
+      title: leader ? `${leader} leads the race` : "Late-race leader",
+      body: `At ${circuitName}, the leader at this race-progress checkpoint won ${stat.wins} of ${stat.sample} comparable races.`,
+      sample: sampleLabel,
+    };
+  }
+  const stat = aggregates.pole_wins;
+  return {
+    ready: true,
+    eyebrow: "PRE-RACE BASELINE",
+    value: `${stat?.percentage ?? "—"}%`,
+    title: `Pole conversion at ${circuitName}`,
+    body: `${stat?.wins ?? 0} of ${stat?.sample ?? 0} winners in this circuit sample started from pole.`,
+    sample: sampleLabel,
+  };
 }
 
 type StatusTag = { label: string; tone: string };
@@ -313,7 +789,21 @@ export default function Dashboard() {
     "connecting" | "connected" | "offline"
   >("connecting");
   const [systemLogOpen, setSystemLogOpen] = useState(false);
+  const [railTab, setRailTab] = useState<
+    "race_control" | "team_radio" | "championship" | "insights"
+  >("race_control");
+  const [delaySeconds, setDelaySeconds] = useState(0);
   const socketRef = useRef<WebSocket | null>(null);
+  const delayRef = useRef(0);
+
+  const changeDelay = (seconds: number) => {
+    delayRef.current = seconds;
+    setDelaySeconds(seconds);
+    const socket = socketRef.current;
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ delay: seconds }));
+    }
+  };
 
   useEffect(() => {
     let retry: number | undefined;
@@ -327,7 +817,7 @@ export default function Dashboard() {
 
       socket.onopen = () => {
         setSocketState("connected");
-        socket.send(JSON.stringify({ delay: 0 }));
+        socket.send(JSON.stringify({ delay: delayRef.current }));
       };
       socket.onmessage = (event) => {
         try {
@@ -363,17 +853,41 @@ export default function Dashboard() {
         ),
     [snapshot?.drivers],
   );
+  const sectorSizes = useMemo(
+    () =>
+      [0, 1, 2].map((sectorIndex) =>
+        Math.max(
+          1,
+          ...drivers.map(
+            (driver) => driver.sectors?.[sectorIndex]?.segments?.length ?? 0,
+          ),
+        ),
+      ),
+    [drivers],
+  );
 
   const feedStatus = snapshot?.connection?.status ?? "waiting";
   const feedHealth = snapshot?.diagnostics?.health ?? "starting";
   const feedStale = feedHealth === "warning" || feedHealth === "critical";
   const replay = feedStatus === "replay";
+  const demo = feedStatus === "demo";
+  const archivedFinal =
+    feedStatus === "archived_final" ||
+    snapshot?.archive?.status === "last_completed_race";
   const sourceReady =
     socketState === "connected" &&
-    (replay || feedStatus === "live" || feedStatus === "connected");
-  const sourceLabel = feedStale
-    ? "FEED STALE"
-    : replay
+    (archivedFinal ||
+      demo ||
+      replay ||
+      feedStatus === "live" ||
+      feedStatus === "connected");
+  const sourceLabel = archivedFinal
+    ? "LAST GP FINAL"
+    : feedStale
+      ? "FEED STALE"
+      : demo
+      ? "DEMO SIMULATION"
+      : replay
       ? "LOCAL REPLAY"
     : sourceReady
       ? "F1 API LIVE"
@@ -393,9 +907,36 @@ export default function Dashboard() {
     )
     .reverse()
     .slice(0, 10);
+  const teamRadio = [...(snapshot?.team_radio ?? [])].reverse();
+  const leader = drivers.find((driver) => numeric(driver.position) === 1);
+  const insight = historicalInsight(
+    snapshot?.context,
+    snapshot?.session?.lap ?? 0,
+    snapshot?.session?.total_laps ?? 0,
+    leader?.code ?? leader?.number,
+  );
+  const historyAggregates = snapshot?.context?.history?.aggregates;
+  const historyPeriod = snapshot?.context?.history?.period;
+  const championship = useMemo(
+    () =>
+      championshipProjection(
+        snapshot?.context,
+        drivers,
+        snapshot?.session?.lap ?? 0,
+        snapshot?.session?.total_laps ?? 0,
+        snapshot?.race?.chequered === true,
+      ),
+    [
+      snapshot?.context,
+      snapshot?.race?.chequered,
+      snapshot?.session?.lap,
+      snapshot?.session?.total_laps,
+      drivers,
+    ],
+  );
 
   return (
-    <main className="timing-wall">
+    <main className={`timing-wall ${demo ? "demo-mode" : ""}`}>
       <header className="topbar">
         <div className="brand">
           <span className="brand-mark">A</span>
@@ -406,9 +947,9 @@ export default function Dashboard() {
         </div>
 
         <div className="session-copy">
-          <span>{text(snapshot?.session?.location, "HUNGARORING")}</span>
+          <span>{text(snapshot?.session?.location, "WAITING FOR CIRCUIT")}</span>
           <strong>
-            {text(snapshot?.session?.meeting, "HUNGARIAN GRAND PRIX")}
+            {text(snapshot?.session?.meeting, "WAITING FOR MEETING")}
           </strong>
           <small>
             {raceOnlyLocked
@@ -425,6 +966,23 @@ export default function Dashboard() {
             LAP <b>{snapshot?.session?.lap ?? "—"}</b>
             <em>/ {snapshot?.session?.total_laps || "—"}</em>
           </span>
+          <label className="delay-control">
+            DELAY
+            <input
+              aria-label="Display delay in seconds"
+              type="number"
+              min="0"
+              max="300"
+              step="1"
+              value={delaySeconds}
+              onChange={(event) =>
+                changeDelay(
+                  Math.min(300, Math.max(0, Number(event.target.value) || 0)),
+                )
+              }
+            />
+            <span>SEC</span>
+          </label>
           <span
             className={`track-flag ${
               trackStatus.toLowerCase().includes("green") ? "green" : ""
@@ -435,7 +993,7 @@ export default function Dashboard() {
           <span
             className={`source-badge ${
               feedStale ? "warning" : sourceReady ? "ready" : "offline"
-            }`}
+            } ${demo ? "demo" : ""}`}
           >
             <i />
             {sourceLabel}
@@ -445,7 +1003,14 @@ export default function Dashboard() {
 
       <section className="status-strip" aria-label="Source health">
         <span>
-          TRANSPORT <b>SIGNALR CORE</b>
+          TRANSPORT{" "}
+          <b>
+            {archivedFinal
+              ? "LOCAL FINAL SNAPSHOT"
+              : demo
+                ? "SYNTHETIC REPLAY"
+                : "SIGNALR CORE"}
+          </b>
         </span>
         <span>
           MESSAGES <b>{snapshot?.connection?.message_count ?? 0}</b>
@@ -485,6 +1050,11 @@ export default function Dashboard() {
         </div>
         {!raceOnlyLocked && (
           <div className="race-state-tags">
+            {archivedFinal && (
+              <span className="race-chip">
+                FINAL SNAPSHOT · HELD UNTIL NEXT FP1
+              </span>
+            )}
             <span className={`race-chip drs-${race?.drs ?? "unknown"}`}>
               DRS {text(race?.drs, "UNKNOWN").toUpperCase()}
             </span>
@@ -594,8 +1164,8 @@ export default function Dashboard() {
               <span>STATUS</span>
               <span>INT</span>
               <span>GAP</span>
-              <span>LAST</span>
               <span>BEST</span>
+              <span>LAST</span>
               <span className="sectors-label">SECTORS / MINI SECTORS</span>
             </div>
 
@@ -635,7 +1205,6 @@ export default function Dashboard() {
                     <span className="driver-cell">
                       <i style={{ background: driver.team_color ?? "#777" }} />
                       <strong>{text(driver.code, driver.number)}</strong>
-                      <small>{text(driver.team, `#${driver.number}`)}</small>
                     </span>
                     <span className={`tyre-cell ${compoundClass(driver.tyre)}`}>
                       <b>{compoundLabel(driver.tyre)}</b>
@@ -650,6 +1219,7 @@ export default function Dashboard() {
                     </span>
                     <b className="numeric">{text(driver.interval)}</b>
                     <b className="numeric gap">{gap}</b>
+                    <b className="numeric best">{text(driver.best_lap)}</b>
                     <b
                       className={`numeric ${
                         driver.last_lap_overall_fastest
@@ -661,9 +1231,8 @@ export default function Dashboard() {
                     >
                       {text(driver.last_lap)}
                     </b>
-                    <b className="numeric best">{text(driver.best_lap)}</b>
                     <div className="sector-group">
-                      {SECTOR_SIZES.map((size, sectorIndex) => (
+                      {sectorSizes.map((size, sectorIndex) => (
                         <MiniSectors
                           key={sectorIndex}
                           sector={driver.sectors?.[sectorIndex]}
@@ -680,66 +1249,282 @@ export default function Dashboard() {
         </section>
 
         <aside className="side-rail">
-          <section className="rail-section weather">
-            <h2>WEATHER</h2>
-            <div className="weather-grid">
-              <WeatherItem
-                label="AIR"
-                value={snapshot?.weather?.air_temp}
-                suffix="°C"
-              />
-              <WeatherItem
-                label="TRACK"
-                value={snapshot?.weather?.track_temp}
-                suffix="°C"
-              />
-              <WeatherItem
-                label="HUMIDITY"
-                value={snapshot?.weather?.humidity}
-                suffix="%"
-              />
-              <WeatherItem
-                label="PRESSURE"
-                value={snapshot?.weather?.pressure}
-                suffix=" mbar"
-              />
-              <WeatherItem
-                label="RAINFALL"
-                value={snapshot?.weather?.rainfall}
-              />
-              <WeatherItem
-                label="WIND"
-                value={snapshot?.weather?.wind_speed}
-                suffix=" km/h"
-              />
-              <WeatherItem
-                label="DIRECTION"
-                value={snapshot?.weather?.wind_direction}
-              />
-            </div>
-          </section>
+          <CircuitModel context={snapshot?.context} />
 
-          <section className="rail-section race-control">
-            <h2>
-              RACE CONTROL <small>BLUE FLAGS → DRIVER TAGS</small>
-            </h2>
-            <div className="control-list">
-              {raceControl.length === 0 && (
-                <div className="control-empty">NO MESSAGES YET</div>
-              )}
-              {raceControl.map((item, index) => (
-                <article
-                  className={`flag-${(item.flag ?? "").toLowerCase().replaceAll(" ", "-")}`}
-                  key={`${item.timestamp}-${item.message}-${index}`}
-                >
-                  <header>
-                    <time>{clock(item.timestamp)}</time>
-                    <span>{text(item.category, "INFO")}</span>
-                  </header>
-                  <p>{text(item.message)}</p>
+          <div className="rail-quick-stack">
+            <section className="rail-section weather">
+              <h2>WEATHER</h2>
+              <div className="weather-grid">
+                <WeatherItem
+                  label="AIR"
+                  value={snapshot?.weather?.air_temp}
+                  suffix="°C"
+                />
+                <WeatherItem
+                  label="TRACK"
+                  value={snapshot?.weather?.track_temp}
+                  suffix="°C"
+                />
+                <WeatherItem
+                  label="HUMIDITY"
+                  value={snapshot?.weather?.humidity}
+                  suffix="%"
+                />
+                <WeatherItem
+                  label="PRESSURE"
+                  value={snapshot?.weather?.pressure}
+                  suffix=" mbar"
+                />
+                <WeatherItem
+                  label="RAINFALL"
+                  value={snapshot?.weather?.rainfall}
+                />
+                <WeatherItem
+                  label="WIND"
+                  value={snapshot?.weather?.wind_speed}
+                  suffix=" km/h"
+                />
+                <WeatherItem
+                  label="DIRECTION"
+                  value={snapshot?.weather?.wind_direction}
+                />
+              </div>
+            </section>
+
+            <button
+              className="race-insight-card"
+              onClick={() => setRailTab("insights")}
+            >
+              <span>{insight.eyebrow}</span>
+              <strong>{insight.value}</strong>
+              <div>
+                <b>{insight.title}</b>
+                <small>{insight.body}</small>
+              </div>
+              <i>HISTORICAL PATTERN · NOT A PREDICTION</i>
+            </button>
+          </div>
+
+          <section className="rail-section event-console">
+            <nav aria-label="Live race data">
+              <button
+                className={railTab === "race_control" ? "active" : ""}
+                onClick={() => setRailTab("race_control")}
+              >
+                RACE CONTROL <i>{raceControl.length}</i>
+              </button>
+              <button
+                className={railTab === "team_radio" ? "active" : ""}
+                onClick={() => setRailTab("team_radio")}
+              >
+                TEAM RADIO <i>{teamRadio.length}</i>
+              </button>
+              <button
+                className={railTab === "championship" ? "active" : ""}
+                onClick={() => setRailTab("championship")}
+              >
+                CHAMP.
+              </button>
+              <button
+                className={railTab === "insights" ? "active" : ""}
+                onClick={() => setRailTab("insights")}
+              >
+                INSIGHTS
+              </button>
+            </nav>
+
+            {railTab === "race_control" && (
+              <div className="control-list">
+                {raceControl.length === 0 && (
+                  <div className="control-empty">NO MESSAGES YET</div>
+                )}
+                {raceControl.map((item, index) => (
+                  <article
+                    className={`flag-${(item.flag ?? "").toLowerCase().replaceAll(" ", "-")}`}
+                    key={`${item.timestamp}-${item.message}-${index}`}
+                  >
+                    <header>
+                      <time>{clock(item.timestamp)}</time>
+                      <span>{text(item.category, "INFO")}</span>
+                    </header>
+                    <p>{text(item.message)}</p>
+                  </article>
+                ))}
+              </div>
+            )}
+
+            {railTab === "team_radio" && (
+              <div className="radio-list">
+                <p className="radio-policy">
+                  OFFICIAL FREE AUDIO · NO PAID TRANSCRIPTION
+                </p>
+                {teamRadio.length === 0 && (
+                  <div className="control-empty">
+                    WAITING FOR TEAM RADIO CAPTURES
+                  </div>
+                )}
+                {teamRadio.map((item, index) => {
+                  const driver =
+                    snapshot?.drivers?.[String(item.driver_number ?? "")];
+                  return (
+                    <article
+                      key={`${item.timestamp}-${item.path}-${index}`}
+                    >
+                      <header>
+                        <div>
+                          <strong>
+                            {text(driver?.code, `#${item.driver_number}`)}
+                          </strong>
+                          <small>{text(driver?.team, "TEAM RADIO")}</small>
+                        </div>
+                        <time>{clock(item.timestamp)}</time>
+                      </header>
+                      {item.audio_url && (
+                        <audio controls preload="none" src={item.audio_url}>
+                          Team radio audio is not supported by this browser.
+                        </audio>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+
+            {railTab === "championship" && (
+              <div className="championship-panel">
+                <header>
+                  <div>
+                    <span>LIVE CHAMPIONSHIP PROJECTION</span>
+                    <strong>
+                      {championship
+                        ? `${championship.season} · ROUND ${championship.round}`
+                        : "STANDINGS UNAVAILABLE"}
+                    </strong>
+                  </div>
+                  <b>PROVISIONAL</b>
+                </header>
+                {!championship && (
+                  <div className="control-empty">
+                    {text(
+                      snapshot?.context?.championship?.reason,
+                      "LOADING PRE-RACE CHAMPIONSHIP BASELINE",
+                    )}
+                  </div>
+                )}
+                {championship && (
+                  <>
+                    <p className="championship-policy">
+                      PRE-RACE STANDINGS + CURRENT RACE POSITION · FINAL FIA
+                      CLASSIFICATION MAY CHANGE THE RESULT
+                    </p>
+                    <div className="championship-grid">
+                      <section>
+                        <h3>DRIVERS</h3>
+                        <div className="championship-list">
+                          {championship.drivers.map((driver) => (
+                            <article key={driver.id}>
+                              <b>{driver.position}</b>
+                              <div>
+                                <strong>{driver.code}</strong>
+                                <small>{driver.constructorName}</small>
+                              </div>
+                              <span className={driver.change > 0 ? "up" : driver.change < 0 ? "down" : ""}>
+                                {driver.change > 0
+                                  ? `▲${driver.change}`
+                                  : driver.change < 0
+                                    ? `▼${Math.abs(driver.change)}`
+                                    : "—"}
+                              </span>
+                              <em>+{driver.racePoints}</em>
+                              <small className="points-gap">
+                                {driver.position === 1
+                                  ? "LEADER"
+                                  : `-${driver.pointsBehindLeader}`}
+                              </small>
+                              <strong>{driver.totalPoints} PTS</strong>
+                            </article>
+                          ))}
+                        </div>
+                      </section>
+                      <section>
+                        <h3>CONSTRUCTORS</h3>
+                        <div className="championship-list">
+                          {championship.constructors.map((constructor) => (
+                            <article key={constructor.id}>
+                              <b>{constructor.position}</b>
+                              <div>
+                                <strong>{constructor.name}</strong>
+                                <small>TEAM TOTAL</small>
+                              </div>
+                              <span className={constructor.change > 0 ? "up" : constructor.change < 0 ? "down" : ""}>
+                                {constructor.change > 0
+                                  ? `▲${constructor.change}`
+                                  : constructor.change < 0
+                                    ? `▼${Math.abs(constructor.change)}`
+                                    : "—"}
+                              </span>
+                              <em>+{constructor.racePoints}</em>
+                              <small className="points-gap">
+                                {constructor.position === 1
+                                  ? "LEADER"
+                                  : `-${constructor.pointsBehindLeader}`}
+                              </small>
+                              <strong>{constructor.totalPoints} PTS</strong>
+                            </article>
+                          ))}
+                        </div>
+                      </section>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {railTab === "insights" && (
+              <div className="insights-panel">
+                <article className="insight-primary">
+                  <span>{insight.eyebrow}</span>
+                  <strong>{insight.value}</strong>
+                  <h3>{insight.title}</h3>
+                  <p>{insight.body}</p>
+                  <small>{insight.sample}</small>
                 </article>
-              ))}
-            </div>
+                {historyAggregates && (
+                  <div className="insight-stats">
+                    <article>
+                      <span>AVG WINNER GRID</span>
+                      <b>
+                        {historyAggregates.average_winner_grid
+                          ? `P${historyAggregates.average_winner_grid.toFixed(1)}`
+                          : "—"}
+                      </b>
+                    </article>
+                    <article>
+                      <span>TOP WINNER</span>
+                      <b>
+                        {text(
+                          historyAggregates.most_successful_winner?.name,
+                        )}
+                      </b>
+                      <small>
+                        {text(
+                          historyAggregates.most_successful_winner?.wins,
+                          "0",
+                        )}{" "}
+                        WINS
+                      </small>
+                    </article>
+                  </div>
+                )}
+                <p className="insight-method">
+                  PYTHON-GENERATED LOCAL CACHE · JOLPICA{" "}
+                  {historyPeriod?.from && historyPeriod?.to
+                    ? `${historyPeriod.from}–${historyPeriod.to}`
+                    : "CIRCUIT-SPECIFIC SAMPLE"}{" "}
+                  · CORRELATION ONLY, NOT A FORECAST
+                </p>
+              </div>
+            )}
           </section>
         </aside>
       </div>
@@ -747,7 +1532,13 @@ export default function Dashboard() {
 
       <footer>
         <span>
-          RACE ONLY · REAL DATA · NO DEMO FALLBACK · ZERO DISPLAY DELAY
+          {demo
+            ? "DEMO · SYNTHETIC TEST DATA · 10 LAPS · NO LIVE API"
+            : `RACE ONLY · REAL DATA · NO DEMO FALLBACK · ${
+                delaySeconds === 0
+                  ? "LIVE DISPLAY"
+                  : `${delaySeconds}s DISPLAY DELAY`
+              }`}
         </span>
         <span>
           {raceOnlyLocked ? "SESSION LOCKED" : `${drivers.length} DRIVERS`} ·{" "}
